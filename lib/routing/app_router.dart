@@ -79,6 +79,10 @@ final GoRouter appRouter = GoRouter(
 
     if (_isSupabaseCallback(state.uri)) return AppRoutes.splash;
 
+    // Alarms must remain actionable after sign-out because their data is
+    // handled through the local reminder database.
+    if (path == AppRoutes.fullScreenReminder) return null;
+
     // Splash never redirects itself.
     if (path == AppRoutes.splash) return null;
 
@@ -116,10 +120,8 @@ final GoRouter appRouter = GoRouter(
       // The native launch screen already provides the handoff animation.
       // Avoid fading this route from transparent, which can reveal a white
       // platform frame before Flutter paints the splash canvas.
-      pageBuilder: (context, state) => NoTransitionPage(
-        key: state.pageKey,
-        child: const SplashScreen(),
-      ),
+      pageBuilder: (context, state) =>
+          NoTransitionPage(key: state.pageKey, child: const SplashScreen()),
     ),
 
     GoRoute(
@@ -194,19 +196,16 @@ final GoRouter appRouter = GoRouter(
             ? PlaylistDetailsScreen(
                 playlist: state.extra! as YouTubePlaylist,
                 initialFilter:
-                    state.uri.queryParameters['filter'] == 'unwatched'
-                        ? 2
-                        : 0,
+                    state.uri.queryParameters['filter'] == 'unwatched' ? 2 : 0,
               )
             : (state.uri.queryParameters['playlistId'] == null
                   ? PlaylistDetailsScreen(playlist: mockYouTubePlaylist)
                   : LocalPlaylistDetailsScreen(
-                      playlistId:
-                          state.uri.queryParameters['playlistId']!,
+                      playlistId: state.uri.queryParameters['playlistId']!,
                       initialFilter:
                           state.uri.queryParameters['filter'] == 'unwatched'
-                              ? 2
-                              : 0,
+                          ? 2
+                          : 0,
                     )),
       ),
     ),
@@ -283,7 +282,8 @@ final GoRouter appRouter = GoRouter(
             startTime: query['startTime'] ?? '',
             endTime: query['endTime'] ?? '',
             durationMinutes: int.tryParse(query['durationMinutes'] ?? '') ?? 0,
-            playlistProgress: int.tryParse(query['playlistProgress'] ?? '') ?? 0,
+            playlistProgress:
+                int.tryParse(query['playlistProgress'] ?? '') ?? 0,
             videosWatched: int.tryParse(query['videosWatched'] ?? '') ?? 0,
             videosTotal: int.tryParse(query['videosTotal'] ?? '') ?? 0,
             thumbnailUrl: query['thumbnailUrl'] ?? '',

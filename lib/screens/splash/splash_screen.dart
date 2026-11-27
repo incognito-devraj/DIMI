@@ -131,15 +131,22 @@ class _SplashScreenState extends State<SplashScreen>
 
   void _onSeqStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed && mounted) {
-      // If the user already has a session or previously chose offline mode,
-      // skip the login screen entirely — no login flash on relaunch.
-      final hasSession = SupabaseBootstrap.client?.auth.currentSession != null;
-      if (hasSession || SupabaseBootstrap.offlineMode) {
-        context.go(AppRoutes.home);
-      } else {
-        context.go(AppRoutes.login);
-      }
+      _continueStartup();
     }
+  }
+
+  void _continueStartup() {
+    if (!mounted || GoRouter.of(context).state.uri.path != AppRoutes.splash) {
+      // A notification can open while the splash animation is running. Keep
+      // the notification route from being overwritten by splash completion.
+      return;
+    }
+    final hasSession = SupabaseBootstrap.client?.auth.currentSession != null;
+    context.go(
+      hasSession || SupabaseBootstrap.offlineMode
+          ? AppRoutes.home
+          : AppRoutes.login,
+    );
   }
 
   @override
@@ -157,14 +164,7 @@ class _SplashScreenState extends State<SplashScreen>
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (reducedMotion && !_seq.isAnimating) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final hasSession =
-            SupabaseBootstrap.client?.auth.currentSession != null;
-        if (hasSession || SupabaseBootstrap.offlineMode) {
-          context.go(AppRoutes.home);
-        } else {
-          context.go(AppRoutes.login);
-        }
+        _continueStartup();
       });
     }
 

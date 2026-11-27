@@ -21,6 +21,7 @@ class ReminderDao extends DatabaseAccessor<AppDatabase>
             (r) =>
                 r.localAccountId.equals(db.activeAccountId) &
                 r.deletedAt.isNull() &
+                _notLinkedToPlanner(r) &
                 r.dueAt.isBiggerOrEqualValue(today),
           )
           ..orderBy([(r) => OrderingTerm.asc(r.dueAt)]))
@@ -36,6 +37,7 @@ class ReminderDao extends DatabaseAccessor<AppDatabase>
             (r) =>
                 r.localAccountId.equals(db.activeAccountId) &
                 r.deletedAt.isNull() &
+                _notLinkedToPlanner(r) &
                 r.dueAt.isBetweenValues(start, end),
           )
           ..orderBy([(r) => OrderingTerm.asc(r.dueAt)]))
@@ -50,10 +52,23 @@ class ReminderDao extends DatabaseAccessor<AppDatabase>
             (r) =>
                 r.localAccountId.equals(db.activeAccountId) &
                 r.deletedAt.isNull() &
+                _notLinkedToPlanner(r) &
                 r.dueAt.isBiggerOrEqualValue(today),
           )
           ..orderBy([(r) => OrderingTerm.asc(r.dueAt)]))
         .watch();
+  }
+
+  Expression<bool> _notLinkedToPlanner($RemindersTable reminder) {
+    final plannerTaskIds = selectOnly(tasks)
+      ..addColumns([tasks.id])
+      ..where(
+        tasks.localAccountId.equals(db.activeAccountId) &
+            tasks.deletedAt.isNull() &
+            tasks.isPlannerEntry.equals(true),
+      );
+    return reminder.taskId.isNull() |
+        reminder.taskId.isNotInQuery(plannerTaskIds);
   }
 
   // ── Writes ─────────────────────────────────────────────────────────────────
@@ -194,13 +209,38 @@ class ReminderDao extends DatabaseAccessor<AppDatabase>
           ))
           .getSingleOrNull();
 
+  Stream<List<Reminder>> watchPlannerReminders() {
+    final query =
+        select(reminders)
+            .join([innerJoin(tasks, tasks.id.equalsExp(reminders.taskId))])
+          ..where(
+            reminders.localAccountId.equals(db.activeAccountId) &
+                reminders.deletedAt.isNull() &
+                tasks.localAccountId.equals(db.activeAccountId) &
+                tasks.deletedAt.isNull() &
+                tasks.isPlannerEntry.equals(true),
+          );
+    return query.watch().map(
+      (rows) => rows.map((row) => row.readTable(reminders)).toList(),
+    );
+  }
+
   Future<Reminder?> updateByTaskId(
     int taskId, {
     required String title,
     required DateTime dueAt,
   }) async {
     final reminder = await getByTaskId(taskId);
-    if (reminder == null) return null;
+    if (reminder == null) {
+      final id = await insertReminder(
+        RemindersCompanion.insert(
+          taskId: Value(taskId),
+          title: title,
+          dueAt: dueAt,
+        ),
+      );
+      return getById(id);
+    }
     await (update(reminders)..where(
           (r) =>
               r.id.equals(reminder.id) &

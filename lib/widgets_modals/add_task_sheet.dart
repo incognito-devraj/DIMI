@@ -331,8 +331,8 @@ class _AddTaskSheetState extends ConsumerState<_AddTaskSheet> {
         );
       }
 
-      // Planner reminders are real reminders as well as task metadata, so they
-      // appear in the Reminders tab and can be completed there.
+      // Planner reminders share the reminder scheduler, but remain attached to
+      // their event and are hidden from the standalone Reminders tab.
       if (widget.plannerEntry && savedTaskId != null) {
         final taskTime = _dueTime!;
         final taskDueAt = DateTime(

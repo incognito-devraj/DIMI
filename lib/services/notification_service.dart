@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' show Color;
 
 import 'package:drift/drift.dart' show Value;
 import 'package:file_picker/file_picker.dart';
@@ -205,7 +204,24 @@ class NotificationService {
         final payload = native['payload'] as String?;
         final id = native['notificationId'] as int? ?? 0;
         if (payload != null && id != 0) {
-          await _processPayload(id, native['actionId'] as String?, payload);
+          final actionId = native['actionId'] as String?;
+          await _processPayload(id, actionId, payload);
+          // Shade actions open DimiReminderActivity as a direct Flutter
+          // Activity. Once the action has committed, close that action host so
+          // users return to their previous screen instead of its empty root.
+          if (actionId != null) {
+            try {
+              await DimiAlarmService.reminderIntentChannel.invokeMethod<void>(
+                'finishAfterAction',
+              );
+            } on PlatformException catch (error) {
+              if (kDebugMode) {
+                debugPrint(
+                  '[NotificationService] could not close action activity: $error',
+                );
+              }
+            }
+          }
           nativeNotificationHandled = true;
         }
       }
@@ -250,17 +266,24 @@ class NotificationService {
     int? notificationIdOverride,
     DateTime? dueAtOverride,
   }) async {
-    if (!_ready || !reminder.isEnabled) return;
+    if (!_ready) return;
+    final notificationId = notificationIdOverride ?? reminder.notificationId;
+    if (!reminder.isEnabled) {
+      await cancelReminder(notificationId);
+      return;
+    }
     final isDailyPlaylist = _isDailyPlaylistReminder(reminder);
     if (isDailyPlaylist && notificationIdOverride == null) {
       await _ensureDailyReminderTime(reminder);
     }
     var dueAt = dueAtOverride ?? reminder.dueAt;
     if (dueAt.isBefore(DateTime.now())) {
-      if (!isDailyPlaylist) return;
+      if (!isDailyPlaylist) {
+        await cancelReminder(notificationId);
+        return;
+      }
       dueAt = await _upcomingDailyDue(reminder, DateTime.now());
     }
-    final notificationId = notificationIdOverride ?? reminder.notificationId;
 
     final type = await _typeForReminder(reminder);
     // Android chooses a heads-up popup while active and the full-screen
@@ -520,14 +543,20 @@ class NotificationService {
   /// rescheduling logic.
   Future<bool> snoozeFromFullScreen(
     int notificationId,
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    DateTime? snoozeUntil,
+  }) async {
     if (!_ready) await init();
     final accountId = data[_Key.accountId] as int?;
     if (accountId != null && accountId > 0) {
       _db?.setActiveAccountId(accountId);
     }
-    return _snoozeReminder(notificationId, data);
+    return _snoozeReminder(
+      notificationId,
+      data,
+      snoozeUntil: snoozeUntil,
+      notificationAlreadyCanceled: true,
+    );
   }
 
   /// Posts a normal, audible notification confirming an action taken from the
@@ -765,7 +794,16 @@ class NotificationService {
         break;
 
       case _Action.snooze:
-        if (await _snoozeReminder(id, data)) {
+        final nativeAlarmAlreadyCanceled =
+            type == DimiNotificationType.reminder.name ||
+            type == DimiNotificationType.planner.name ||
+            type == DimiNotificationType.playlist.name ||
+            type == DimiNotificationType.watch.name;
+        if (await _snoozeReminder(
+          id,
+          data,
+          notificationAlreadyCanceled: nativeAlarmAlreadyCanceled,
+        )) {
           await _showActionConfirmationFromPayload(id, data, snoozed: true);
         }
         break;
@@ -874,8 +912,10 @@ class NotificationService {
 
   Future<bool> _snoozeReminder(
     int notificationId,
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    DateTime? snoozeUntil,
+    bool notificationAlreadyCanceled = false,
+  }) async {
     if (_db == null) return false;
     try {
       final reminderId = data[_Key.reminderId] as int?;
@@ -888,24 +928,25 @@ class NotificationService {
           ? await _db!.reminderDao.getById(reminderId)
           : null;
       if (reminder == null) return false;
+      final dueAt =
+          snoozeUntil ?? DateTime.now().add(const Duration(minutes: 5));
+      if (!dueAt.isAfter(DateTime.now())) return false;
+
+      if (!notificationAlreadyCanceled) {
+        await cancelCurrentNotification(notificationId);
+      }
 
       // A daily playlist reminder has one persisted time and a set of
       // separately scheduled occurrences. Snoozing must affect only the
       // notification that fired; changing the reminder row would move the
       // daily time (and every future occurrence) by five minutes.
       if (_isDailyPlaylistReminder(reminder)) {
-        await _plugin.cancel(notificationId);
         unawaited(
-          scheduleReminder(
-            reminder,
-            notificationIdOverride: notificationId,
-            dueAtOverride: DateTime.now().add(const Duration(minutes: 5)),
-          ),
+          _scheduleSnoozedReminder(reminder, notificationId, dueAt, data),
         );
         return true;
       }
 
-      final dueAt = DateTime.now().add(const Duration(minutes: 5));
       final changed = await _db!.reminderDao.updateReminder(
         RemindersCompanion(
           id: Value(reminder.id),
@@ -916,25 +957,104 @@ class NotificationService {
       if (!changed) return false;
       // Drift is the first commit. UI refresh must not depend on scheduling.
       onLocalActionCommitted?.call();
-      final updated = await _db!.reminderDao.getById(reminder.id);
-      if (updated != null) {
-        try {
-          await _plugin.cancel(notificationId);
-        } catch (e, st) {
+      final updated = reminder.copyWith(
+        dueAt: dueAt,
+        isEnabled: true,
+        updatedAt: DateTime.now(),
+      );
+      // The local Drift stream is already notifying Planner and Reminders.
+      // Keep Android scheduling off the interaction path so confirmation is
+      // immediate even when the platform alarm bridge is slow.
+      unawaited(
+        _scheduleSnoozedReminder(
+          updated,
+          notificationId,
+          dueAt,
+          data,
+        ).catchError((error, stack) async {
           if (kDebugMode) {
-            debugPrint('[NotificationService] snooze cancel failed: $e\n$st');
+            debugPrint(
+              '[NotificationService] snooze schedule failed: $error\\n$stack',
+            );
           }
-        }
-        unawaited(scheduleReminder(updated));
-        return true;
-      }
-      return false;
+          try {
+            await _db!.reminderDao.updateReminder(
+              RemindersCompanion(
+                id: Value(reminder.id),
+                dueAt: Value(reminder.dueAt),
+                isEnabled: Value(reminder.isEnabled),
+              ),
+            );
+            onLocalActionCommitted?.call();
+            await scheduleReminder(reminder);
+          } catch (rollbackError, rollbackStack) {
+            if (kDebugMode) {
+              debugPrint(
+                '[NotificationService] snooze rollback failed: $rollbackError\\n$rollbackStack',
+              );
+            }
+          }
+        }),
+      );
+      return true;
     } catch (e, st) {
       if (kDebugMode) {
         debugPrint('[NotificationService] snooze failed: $e\n$st');
       }
       return false;
     }
+  }
+
+  /// Reschedules from the fired notification payload. A snooze only needs one
+  /// local write and one platform schedule call; it must not repeat playlist,
+  /// thumbnail, or remote work from the general reminder creation path.
+  Future<void> _scheduleSnoozedReminder(
+    Reminder reminder,
+    int notificationId,
+    DateTime dueAt,
+    Map<String, dynamic> data,
+  ) async {
+    final rawType = data[_Key.type] as String?;
+    final matchingTypes = DimiNotificationType.values.where(
+      (item) => item.name == rawType,
+    );
+    final type = matchingTypes.isEmpty
+        ? await _typeForReminder(reminder)
+        : matchingTypes.first;
+    final fullScreen = _usesRedesignedFullScreen(type);
+    final sound = data[_Key.sound] as String? ?? 'default';
+    final title = data[_Key.title] as String? ?? reminder.title;
+    final body = data[_Key.body] as String? ?? '';
+    final payload = _buildPayload(
+      type: type,
+      title: title,
+      body: body,
+      sound: sound,
+      scheduledAt: dueAt,
+      notificationId: notificationId,
+      reminderId: reminder.id,
+      taskId: reminder.taskId,
+      playlistId: data[_Key.playlistId] as int?,
+      accountId: reminder.localAccountId,
+      channel: data['channel'] as String?,
+      playlistProgress: data['playlist_progress'] as int?,
+      videosWatched: data['videos_watched'] as int?,
+      videosTotal: data['videos_total'] as int?,
+      thumbnailUrl: data['thumbnail_url'] as String?,
+    );
+    await _scheduleAt(
+      id: notificationId,
+      title: title,
+      body: body,
+      scheduled: tz.TZDateTime.from(dueAt, tz.local),
+      details: _buildDetails(
+        type: type,
+        sound: sound,
+        fullScreenIntent: fullScreen,
+      ),
+      payload: payload,
+      cancelExistingPluginNotification: false,
+    );
   }
 
   Future<void> _showActionConfirmationFromPayload(
@@ -1218,6 +1338,7 @@ class NotificationService {
     required tz.TZDateTime scheduled,
     required AndroidNotificationDetails details,
     required String payload,
+    bool cancelExistingPluginNotification = true,
   }) async {
     // For full-screen notification types, use DimiAlarmScheduler (native path)
     // which creates a PendingIntent directly targeting DimiReminderActivity.
@@ -1227,7 +1348,7 @@ class NotificationService {
       // A previous normal-mode schedule with the same ID may still be held by
       // flutter_local_notifications. Remove it before installing the native
       // full-screen alarm, otherwise both alarms can fire after a mode change.
-      await _plugin.cancel(id);
+      if (cancelExistingPluginNotification) await _plugin.cancel(id);
       // Extract type from payload for the native receiver
       String notifType = 'reminder';
       try {

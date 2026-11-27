@@ -45,6 +45,80 @@ void main() {
     expect(outbox.state, OutboxState.pending);
   });
 
+  test('unchecking a planner event re-enables its future alarm', () async {
+    final dueAt = DateTime.now().add(const Duration(hours: 2));
+    final taskId = await db.taskDao.insertTask(
+      TasksCompanion.insert(
+        title: 'Re-enable event alarm',
+        category: 'Study',
+        dueDate: dueAt,
+        isPlannerEntry: const Value(true),
+        createdAt: DateTime.now(),
+      ),
+    );
+    final reminderId = await db.reminderDao.insertReminder(
+      RemindersCompanion.insert(
+        taskId: Value(taskId),
+        title: 'Re-enable event alarm',
+        dueAt: dueAt,
+      ),
+    );
+
+    await db.taskDao.toggleCompleted(taskId, true);
+    expect((await db.reminderDao.getById(reminderId))?.isEnabled, isFalse);
+
+    await db.taskDao.toggleCompleted(taskId, false);
+    final task = await db.taskDao.getById(taskId);
+    final reminder = await db.reminderDao.getById(reminderId);
+    expect(task?.isCompleted, isFalse);
+    expect(reminder?.isEnabled, isTrue);
+  });
+
+  test(
+    'planner event reminders are excluded from the reminders page queries',
+    () async {
+      final dueAt = DateTime.now().add(const Duration(hours: 2));
+      final plannerId = await db.taskDao.insertTask(
+        TasksCompanion.insert(
+          title: 'Planner-only event',
+          category: 'Study',
+          dueDate: dueAt,
+          isPlannerEntry: const Value(true),
+          createdAt: DateTime.now(),
+        ),
+      );
+      final todoId = await db.taskDao.insertTask(
+        TasksCompanion.insert(
+          title: 'Todo-linked reminder',
+          category: 'Personal',
+          dueDate: dueAt,
+          createdAt: DateTime.now(),
+        ),
+      );
+      final plannerReminderId = await db.reminderDao.insertReminder(
+        RemindersCompanion.insert(
+          taskId: Value(plannerId),
+          title: 'Planner-only event',
+          dueAt: dueAt,
+        ),
+      );
+      final todoReminderId = await db.reminderDao.insertReminder(
+        RemindersCompanion.insert(
+          taskId: Value(todoId),
+          title: 'Todo-linked reminder',
+          dueAt: dueAt,
+        ),
+      );
+
+      final rows = await db.reminderDao.watchAllReminders().first;
+      expect(rows.map((reminder) => reminder.id), contains(todoReminderId));
+      expect(
+        rows.map((reminder) => reminder.id),
+        isNot(contains(plannerReminderId)),
+      );
+    },
+  );
+
   test('editing a completed planner event clears completion and restores its reminder', () async {
     final originalDate = DateTime.now().add(const Duration(days: 1));
     final taskId = await db.taskDao.insertTask(

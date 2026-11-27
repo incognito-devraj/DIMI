@@ -9,6 +9,7 @@ import '../../data/database.dart';
 import '../../providers/database_provider.dart';
 import '../../services/notification_service.dart';
 import '../../services/sync_service.dart';
+import '../../widgets/dimi_action_dialog.dart';
 
 enum DimiNotificationKind { reminder, planner, youtube }
 
@@ -65,6 +66,7 @@ class DimiReminderScreen extends ConsumerStatefulWidget {
 class _DimiReminderScreenState extends ConsumerState<DimiReminderScreen> {
   bool _busy = false;
   String? _result;
+  String _snoozeDescription = '5 minutes';
 
   AppDatabase get _db => ref.read(databaseProvider);
 
@@ -148,6 +150,44 @@ class _DimiReminderScreenState extends ConsumerState<DimiReminderScreen> {
 
   Future<void> _snooze() async {
     if (_busy) return;
+    final choice = await showDimiActionDialog<String>(
+      context,
+      title: 'Snooze reminder',
+      message: 'Choose when you want this task to remind you again.',
+      actions: const [
+        DimiDialogAction(label: 'In 5 minutes', value: 'five', primary: true),
+        DimiDialogAction(label: 'Choose a time', value: 'custom'),
+        DimiDialogAction(label: 'Cancel', value: 'cancel'),
+      ],
+    );
+    if (!mounted || choice == null || choice == 'cancel') return;
+    DateTime dueAt;
+    if (choice == 'custom') {
+      final now = DateTime.now();
+      final date = await showDatePicker(
+        context: context,
+        initialDate: now,
+        firstDate: DateTime(now.year, now.month, now.day),
+        lastDate: DateTime(now.year + 5),
+      );
+      if (date == null || !mounted) return;
+      final time = await showTimePicker(
+        context: context,
+        initialTime: TimeOfDay.fromDateTime(now),
+      );
+      if (time == null || !mounted) return;
+      dueAt = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+      if (!dueAt.isAfter(DateTime.now())) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Choose a future time to snooze.')),
+        );
+        return;
+      }
+      _snoozeDescription = DateFormat('MMM d, h:mm a').format(dueAt);
+    } else {
+      dueAt = DateTime.now().add(const Duration(minutes: 5));
+      _snoozeDescription = '5 minutes';
+    }
     setState(() => _busy = true);
     try {
       // Cancel current notification immediately
@@ -162,6 +202,7 @@ class _DimiReminderScreenState extends ConsumerState<DimiReminderScreen> {
           'task_id': widget.taskId,
           'account_id': widget.accountId,
         },
+        snoozeUntil: dueAt,
       );
       if (!snoozed) throw StateError('Could not snooze this reminder.');
       final label = switch (widget.kind) {
@@ -172,10 +213,10 @@ class _DimiReminderScreenState extends ConsumerState<DimiReminderScreen> {
       await NotificationService.instance.showFullScreenActionNotification(
         notificationId: widget.notifId,
         title: label,
-        body: '${widget.title} will remind you again in 5 minutes.',
+        body: '${widget.title} will remind you again in $_snoozeDescription.',
       );
       if (!mounted) return;
-      setState(() => _result = 'Snoozed for 5 minutes');
+      setState(() => _result = 'Snoozed for $_snoozeDescription');
       _closeActivity();
     } catch (_) {
       if (mounted)
@@ -187,6 +228,16 @@ class _DimiReminderScreenState extends ConsumerState<DimiReminderScreen> {
 
   Future<void> _dismiss() async {
     if (_busy) return;
+    final confirmed = await showDimiActionDialog<bool>(
+      context,
+      title: 'Not now?',
+      message: 'Dismiss this alert without changing the task or its schedule?',
+      actions: const [
+        DimiDialogAction(label: 'Keep alert', value: false),
+        DimiDialogAction(label: 'Dismiss', value: true, destructive: true),
+      ],
+    );
+    if (!mounted || confirmed != true) return;
     setState(() => _busy = true);
     // Cancel notification and close — no DB change, just dismiss
     await NotificationService.instance.cancelCurrentNotification(
@@ -307,16 +358,15 @@ class _DimiReminderScreenState extends ConsumerState<DimiReminderScreen> {
     final color = isYoutube ? const Color(0xFFE53935) : const Color(0xFFF5A623);
     final isSnoozed = _result!.startsWith('Snoozed');
     final icon = isSnoozed ? Icons.access_time_rounded : Icons.check_rounded;
-    final label = switch (widget.kind) {
-      DimiNotificationKind.planner =>
-        isSnoozed ? 'Snoozed 5 min' : 'Session started!',
-      DimiNotificationKind.youtube =>
-        isSnoozed ? 'Snoozed 5 min' : 'Playlist updated!',
-      DimiNotificationKind.reminder =>
-        isSnoozed ? 'Snoozed 5 min' : 'Marked as done!',
-    };
+    final label = isSnoozed
+        ? _result!
+        : switch (widget.kind) {
+            DimiNotificationKind.planner => 'Session started!',
+            DimiNotificationKind.youtube => 'Playlist updated!',
+            DimiNotificationKind.reminder => 'Marked as done!',
+          };
     final sublabel = isSnoozed
-        ? "We'll remind you again in 5 minutes."
+        ? "We'll remind you again in $_snoozeDescription."
         : switch (widget.kind) {
             DimiNotificationKind.planner =>
               "Let's make it count. You've got this.",
@@ -1172,7 +1222,7 @@ class _ActionRow extends StatelessWidget {
       Expanded(
         child: _PillButton(
           icon: Icons.access_time_rounded,
-          label: 'Snooze 5 min',
+          label: 'Snooze options',
           onPressed: busy ? null : onSnooze,
         ),
       ),

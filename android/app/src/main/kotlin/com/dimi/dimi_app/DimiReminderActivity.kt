@@ -33,6 +33,7 @@ class DimiReminderActivity : FlutterActivity() {
     private var _wakeLock: PowerManager.WakeLock? = null
     private var ringtonePlayer: MediaPlayer? = null
     private var alarmRingingFinished = false
+    private var completedRings = 0
     private var shadeFallbackShown = false
     private var notificationActionHandled = false
 
@@ -117,11 +118,13 @@ class DimiReminderActivity : FlutterActivity() {
                 RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
             )
             player.setOnCompletionListener {
-                // Loop the ringtone indefinitely until the user interacts with the alarm.
-                // This matches the behavior of system alarm apps (Clock, Phone) and ensures
-                // the alarm continues until explicitly dismissed, snoozed, or marked done.
-                if (!alarmRingingFinished) {
+                completedRings += 1
+                // Give the user three complete ringtone cycles, then leave the
+                // ordinary shade notification as the persistent reminder.
+                if (!alarmRingingFinished && completedRings < MAX_RING_COUNT) {
                     it.start()
+                } else if (!alarmRingingFinished) {
+                    stopRingtone()
                 }
             }
             player.prepare()
@@ -147,6 +150,7 @@ class DimiReminderActivity : FlutterActivity() {
         if (showFallback && !notificationActionHandled &&
             alarmRingingFinished && !shadeFallbackShown && notificationId != 0) {
             shadeFallbackShown = true
+            DimiNotificationHelper.cancelRetry(this, notificationId)
             DimiNotificationHelper.showShadeFallback(this, notificationId, title, body)
             window.decorView.postDelayed({ finishAndRemoveTask() }, 250L)
         }
@@ -156,6 +160,11 @@ class DimiReminderActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, reminderChannel)
             .setMethodCallHandler { call, result ->
+                if (call.method == "finishAfterAction") {
+                    result.success(null)
+                    finishAndRemoveTask()
+                    return@setMethodCallHandler
+                }
                 if (call.method != "getReminderIntent") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -227,5 +236,9 @@ class DimiReminderActivity : FlutterActivity() {
         notificationActionHandled = true
         alarmRingingFinished = false
         stopRingtone(showFallback = false)
+    }
+
+    companion object {
+        private const val MAX_RING_COUNT = 3
     }
 }
