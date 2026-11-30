@@ -22,17 +22,41 @@ const heatmapColors = [
 /// Dates are supplied by DIMI's task stream; no activity is generated here.
 class DimiActivityHeatmap extends StatefulWidget {
   const DimiActivityHeatmap({
-    required this.tasks,
+    this.tasks = const [],
+    this.activityLevels,
+    this.sharedTaskCounts,
     this.title = 'Completion Rhythm',
     this.subtitle = 'Activity over the last year',
+    this.year,
+    this.compact = false,
+    this.preferSharedCompletions = false,
     this.showCard = true,
     this.onViewDetails,
     super.key,
   });
 
   final List<Task> tasks;
+
+  /// Optional shared activity intensity values (0–5) keyed by local calendar
+  /// day. Used for friend summaries that do not expose task counts.
+  final Map<DateTime, int>? activityLevels;
+
+  /// Shared completed/total aggregates keyed by day where progress is shared.
+  final Map<DateTime, ({int completed, int total})>? sharedTaskCounts;
   final String title;
   final String subtitle;
+
+  /// Shows January through December for this calendar year when supplied.
+  /// Without it, the personal heatmap keeps its rolling 12-month window.
+  final int? year;
+
+  /// Fits all 12 months into a feed card while preserving the same colors and
+  /// day-by-day activity mapping as the full personal heatmap.
+  final bool compact;
+
+  /// When summary counts and intensity are both supplied, color days using
+  /// DIMI's personal completion ratio. Used by Circle's shared yearly view.
+  final bool preferSharedCompletions;
   final bool showCard;
   final ValueChanged<DateTime>? onViewDetails;
 
@@ -66,8 +90,9 @@ class _DimiActivityHeatmapState extends State<DimiActivityHeatmap> {
     BuildContext cellContext,
     DateTime date,
     int completed,
-    int total,
-  ) {
+    int total, {
+    bool activityOnly = false,
+  }) {
     final box = cellContext.findRenderObject()! as RenderBox;
     final cellTopLeft = box.localToGlobal(Offset.zero);
     final cellRect = cellTopLeft & box.size;
@@ -81,10 +106,10 @@ class _DimiActivityHeatmapState extends State<DimiActivityHeatmap> {
       DateFormat('EEE, MMM d').format(date),
       dateStyle,
     );
-    final mainWidth = _measureText(
-      '$completed / $total tasks completed',
-      mainStyle,
-    );
+    final detail = activityOnly
+        ? 'Activity shared'
+        : '$completed / $total tasks completed';
+    final mainWidth = _measureText(detail, mainStyle);
     final buttonWidth = _measureText('View details', buttonStyle);
     final contentWidth = <double>[
       dateWidth + 18,
@@ -108,7 +133,7 @@ class _DimiActivityHeatmapState extends State<DimiActivityHeatmap> {
 
     _popupTimer?.cancel();
     setState(() {
-      _selection = _HeatmapSelection(date, completed, total);
+      _selection = _HeatmapSelection(date, completed, total, activityOnly);
       _placement = _HeatmapPlacement(
         vertical: vertical,
         width: width,
@@ -194,21 +219,62 @@ class _DimiActivityHeatmapState extends State<DimiActivityHeatmap> {
   @override
   Widget build(BuildContext context) {
     final today = _dateOnly(DateTime.now());
-    final firstMonth = DateTime(
-      today.year,
-      today.month - (DimiActivityHeatmap._monthCount - 1),
-      1,
-    );
+    final firstMonth = widget.year == null
+        ? DateTime(
+            today.year,
+            today.month - (DimiActivityHeatmap._monthCount - 1),
+            1,
+          )
+        : DateTime(widget.year!, 1, 1);
     final months = List.generate(
       DimiActivityHeatmap._monthCount,
       (index) => DateTime(firstMonth.year, firstMonth.month + index, 1),
     );
+    final compactGap = 0.8;
+    final compactMonthGap = 2.0;
+    final compactLabelWidth = 20.0;
+    final totalWeekColumns = months.fold<int>(0, (total, month) {
+      final monthEnd = DateTime(month.year, month.month + 1, 0);
+      final groupStart = month.subtract(Duration(days: month.weekday % 7));
+      final groupEnd = monthEnd.add(Duration(days: 6 - (monthEnd.weekday % 7)));
+      return total + (groupEnd.difference(groupStart).inDays ~/ 7) + 1;
+    });
+    final feedContentWidth = MediaQuery.sizeOf(context).width - 62;
+    final cellSize = widget.compact
+        ? ((feedContentWidth -
+                      compactLabelWidth -
+                      compactMonthGap * (months.length - 1) -
+                      compactGap * (totalWeekColumns - months.length)) /
+                  totalWeekColumns)
+              .clamp(4.0, 8.0)
+              .toDouble()
+        : DimiActivityHeatmap._cellSize;
+    final gap = widget.compact ? compactGap : DimiActivityHeatmap._gap;
+    final monthGap = widget.compact
+        ? compactMonthGap
+        : DimiActivityHeatmap._monthGap;
+    final labelWidth = widget.compact
+        ? compactLabelWidth
+        : DimiActivityHeatmap._labelWidth;
     final totals = <DateTime, int>{};
     final completed = <DateTime, int>{};
+    final activityLevels = <DateTime, int>{
+      for (final entry
+          in widget.activityLevels?.entries ??
+              const <MapEntry<DateTime, int>>[])
+        _dateOnly(entry.key): entry.value.clamp(0, 5).toInt(),
+    };
     for (final task in widget.tasks) {
       final day = _dateOnly(task.dueDate);
       totals[day] = (totals[day] ?? 0) + 1;
       if (task.isCompleted) completed[day] = (completed[day] ?? 0) + 1;
+    }
+    for (final entry
+        in widget.sharedTaskCounts?.entries ??
+            const <MapEntry<DateTime, ({int completed, int total})>>[]) {
+      final day = _dateOnly(entry.key);
+      completed[day] = entry.value.completed;
+      totals[day] = entry.value.total;
     }
 
     final content = Column(
@@ -240,31 +306,30 @@ class _DimiActivityHeatmapState extends State<DimiActivityHeatmap> {
           ),
         if (widget.title.isNotEmpty) const SizedBox(height: 10),
         SizedBox(
-          height:
-              7 * DimiActivityHeatmap._cellSize +
-              6 * DimiActivityHeatmap._gap +
-              16,
+          height: 7 * cellSize + 6 * gap + 16,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(
-                width: DimiActivityHeatmap._labelWidth,
+              SizedBox(
+                width: labelWidth,
                 child: Column(
                   children: [
-                    SizedBox(height: DimiActivityHeatmap._cellSize + 4),
-                    _DayLabel('Sun'),
-                    _DayLabel('Mon'),
-                    _DayLabel('Tue'),
-                    _DayLabel('Wed'),
-                    _DayLabel('Thu'),
-                    _DayLabel('Fri'),
-                    _DayLabel('Sat', last: true),
+                    SizedBox(height: cellSize + 4),
+                    _DayLabel('Sun', cellSize: cellSize, gap: gap),
+                    _DayLabel('Mon', cellSize: cellSize, gap: gap),
+                    _DayLabel('Tue', cellSize: cellSize, gap: gap),
+                    _DayLabel('Wed', cellSize: cellSize, gap: gap),
+                    _DayLabel('Thu', cellSize: cellSize, gap: gap),
+                    _DayLabel('Fri', cellSize: cellSize, gap: gap),
+                    _DayLabel('Sat', last: true, cellSize: cellSize, gap: gap),
                   ],
                 ),
               ),
               Expanded(
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
+                  // Start at the most recent month when a calendar year is
+                  // supplied, matching the rolling heatmap's right edge.
                   reverse: true,
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -273,17 +338,24 @@ class _DimiActivityHeatmapState extends State<DimiActivityHeatmap> {
                         _ActivityMonthGroup(
                           month: month,
                           today: today,
+                          cellSize: cellSize,
+                          gap: gap,
+                          preferTaskCompletion: widget.preferSharedCompletions,
                           totals: totals,
                           completed: completed,
+                          activityLevels: activityLevels,
                           linkFor: _linkFor,
                           onTap: (cellContext, day) => _selectCell(
                             cellContext,
                             day,
                             completed[day] ?? 0,
                             totals[day] ?? 0,
+                            activityOnly:
+                                activityLevels.containsKey(day) &&
+                                !totals.containsKey(day),
                           ),
                         ),
-                        const SizedBox(width: DimiActivityHeatmap._monthGap),
+                        SizedBox(width: monthGap),
                       ],
                     ],
                   ),
@@ -338,10 +410,16 @@ class _DimiActivityHeatmapState extends State<DimiActivityHeatmap> {
 }
 
 class _HeatmapSelection {
-  const _HeatmapSelection(this.date, this.completed, this.total);
+  const _HeatmapSelection(
+    this.date,
+    this.completed,
+    this.total,
+    this.activityOnly,
+  );
   final DateTime date;
   final int completed;
   final int total;
+  final bool activityOnly;
 }
 
 enum _TooltipVertical { above, below }
@@ -423,7 +501,9 @@ class _HeatmapTooltip extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '${selection.completed} / ${selection.total} tasks completed',
+                  selection.activityOnly
+                      ? 'Activity shared'
+                      : '${selection.completed} / ${selection.total} tasks completed',
                   maxLines: 1,
                   softWrap: false,
                   style: AppTextStyles.cardTitle(context).copyWith(
@@ -527,16 +607,24 @@ class _ActivityMonthGroup extends StatelessWidget {
   const _ActivityMonthGroup({
     required this.month,
     required this.today,
+    required this.cellSize,
+    required this.gap,
+    required this.preferTaskCompletion,
     required this.totals,
     required this.completed,
+    required this.activityLevels,
     required this.linkFor,
     required this.onTap,
   });
 
   final DateTime month;
   final DateTime today;
+  final double cellSize;
+  final double gap;
+  final bool preferTaskCompletion;
   final Map<DateTime, int> totals;
   final Map<DateTime, int> completed;
+  final Map<DateTime, int> activityLevels;
   final LayerLink Function(DateTime) linkFor;
   final void Function(BuildContext, DateTime) onTap;
 
@@ -546,9 +634,7 @@ class _ActivityMonthGroup extends StatelessWidget {
     final groupStart = month.subtract(Duration(days: month.weekday % 7));
     final groupEnd = monthEnd.add(Duration(days: 6 - (monthEnd.weekday % 7)));
     final weekCount = (groupEnd.difference(groupStart).inDays ~/ 7) + 1;
-    final groupWidth =
-        weekCount * (DimiActivityHeatmap._cellSize + DimiActivityHeatmap._gap) -
-        DimiActivityHeatmap._gap;
+    final groupWidth = weekCount * (cellSize + gap) - gap;
 
     return SizedBox(
       width: groupWidth,
@@ -577,7 +663,7 @@ class _ActivityMonthGroup extends StatelessWidget {
               final weekStart = groupStart.add(Duration(days: week * 7));
               return Padding(
                 padding: EdgeInsets.only(
-                  right: week == weekCount - 1 ? 0 : DimiActivityHeatmap._gap,
+                  right: week == weekCount - 1 ? 0 : gap,
                 ),
                 child: Column(
                   children: List.generate(7, (row) {
@@ -586,22 +672,24 @@ class _ActivityMonthGroup extends StatelessWidget {
                         day.month == month.month && day.year == month.year;
                     if (!inMonth) {
                       return SizedBox(
-                        width: DimiActivityHeatmap._cellSize,
-                        height:
-                            DimiActivityHeatmap._cellSize +
-                            (row == 6 ? 0 : DimiActivityHeatmap._gap),
+                        width: cellSize,
+                        height: cellSize + (row == 6 ? 0 : gap),
                       );
                     }
                     final total = totals[day] ?? 0;
                     final done = completed[day] ?? 0;
                     final ratio = total == 0 ? 0.0 : done / total;
+                    final intensity = activityLevels[day];
+                    final hasSharedCompletion = totals.containsKey(day);
                     final color = day.isAfter(today)
                         ? heatmapColors[0]
+                        : preferTaskCompletion && hasSharedCompletion
+                        ? _completionHeatColor(ratio)
+                        : intensity != null
+                        ? heatmapColors[intensity]
                         : _completionHeatColor(ratio);
                     return Padding(
-                      padding: EdgeInsets.only(
-                        bottom: row == 6 ? 0 : DimiActivityHeatmap._gap,
-                      ),
+                      padding: EdgeInsets.only(bottom: row == 6 ? 0 : gap),
                       child: Builder(
                         builder: (cellContext) => CompositedTransformTarget(
                           link: linkFor(day),
@@ -610,16 +698,16 @@ class _ActivityMonthGroup extends StatelessWidget {
                             onTap: () => onTap(cellContext, day),
                             child: Semantics(
                               label:
-                                  '${DateFormat('MMMM d, yyyy').format(day)}: $total ${total == 1 ? 'activity' : 'activities'}',
+                                  '${DateFormat('MMMM d, yyyy').format(day)}: ${intensity == null ? '$total ${total == 1 ? 'task' : 'tasks'}' : 'activity shared'}',
                               button: true,
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
                                   color: color,
                                   borderRadius: BorderRadius.circular(2),
                                 ),
-                                child: const SizedBox(
-                                  width: DimiActivityHeatmap._cellSize,
-                                  height: DimiActivityHeatmap._cellSize,
+                                child: SizedBox(
+                                  width: cellSize,
+                                  height: cellSize,
                                 ),
                               ),
                             ),
@@ -648,13 +736,20 @@ Color _completionHeatColor(double ratio) {
 }
 
 class _DayLabel extends StatelessWidget {
-  const _DayLabel(this.label, {this.last = false});
+  const _DayLabel(
+    this.label, {
+    this.last = false,
+    this.cellSize = DimiActivityHeatmap._cellSize,
+    this.gap = DimiActivityHeatmap._gap,
+  });
   final String label;
   final bool last;
+  final double cellSize;
+  final double gap;
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    height: DimiActivityHeatmap._cellSize + (last ? 0 : 3),
+    height: cellSize + (last ? 0 : gap),
     child: Align(
       alignment: Alignment.centerLeft,
       child: Text(label, style: _dayLabelStyle),
