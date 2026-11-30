@@ -98,11 +98,15 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 14;
+  int get schemaVersion => 22;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onCreate: (m) => m.createAll(),
+    onCreate: (m) async {
+      await m.createAll();
+      await _createCircleTables();
+      await _createCirclePlannerTaskCache();
+    },
     onUpgrade: (m, from, to) async {
       if (from < 2) {
         await m.addColumn(tasks, tasks.completedAt);
@@ -155,8 +159,198 @@ class AppDatabase extends _$AppDatabase {
           'DROP TABLE IF EXISTS transaction_detection_events',
         );
       }
+      if (from < 15) {
+        await _createCircleTables();
+      }
+      if (from < 16) await _createCircleNotificationCache();
+      if (from >= 15 && from < 17) {
+        await customStatement(
+          'ALTER TABLE circle_summaries ADD COLUMN heatmap_level INTEGER',
+        );
+      }
+      if (from < 18) await _createCircleLookupIndexes();
+      if (from < 19) await _removeUnusedCircleRowIds();
+      if (from < 20) await _migrateCirclePlannerSharing();
+      if (from < 21) await _migrateCircleSocialProfiles();
+      if (from < 22) await _migrateCircleSocialPlatforms();
     },
   );
+
+  Future<void> _createCircleTables() async {
+    await customStatement('''CREATE TABLE IF NOT EXISTS circle_profiles (
+          local_account_id INTEGER NOT NULL REFERENCES local_accounts(id), auth_user_id TEXT NOT NULL,
+          username TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '', bio TEXT, avatar_url TEXT, whatsapp_url TEXT, instagram_url TEXT,
+          whatsapp_id TEXT, instagram_id TEXT, linkedin_id TEXT, github_id TEXT, youtube_id TEXT, youtube_url TEXT,
+          x_url TEXT, linkedin_url TEXT, github_url TEXT, other_social_label TEXT, other_social_url TEXT,
+          is_public INTEGER NOT NULL DEFAULT 0, share_progress INTEGER NOT NULL DEFAULT 0, share_streak INTEGER NOT NULL DEFAULT 0,
+          share_heatmap INTEGER NOT NULL DEFAULT 0, share_planner INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+          UNIQUE(local_account_id,auth_user_id))''');
+    await customStatement(
+      '''CREATE TABLE IF NOT EXISTS circle_friendships (
+          local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),
+          friend_user_id TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(local_account_id,friend_user_id))''',
+    );
+    await customStatement('''CREATE TABLE IF NOT EXISTS circle_requests (
+          local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),
+          request_id TEXT NOT NULL, other_user_id TEXT NOT NULL, direction TEXT NOT NULL, status TEXT NOT NULL,
+          updated_at INTEGER NOT NULL, UNIQUE(local_account_id,request_id))''');
+    await customStatement(
+      '''CREATE TABLE IF NOT EXISTS circle_summaries (
+          local_account_id INTEGER NOT NULL REFERENCES local_accounts(id), owner_user_id TEXT NOT NULL,
+          local_date INTEGER NOT NULL, completed_tasks INTEGER, total_tasks INTEGER, streak_days INTEGER, heatmap_level INTEGER,
+          activity_at INTEGER NOT NULL, UNIQUE(local_account_id,owner_user_id,local_date))''',
+    );
+    await customStatement('''CREATE TABLE IF NOT EXISTS circle_outbox (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, local_account_id INTEGER NOT NULL REFERENCES local_accounts(id), auth_user_id TEXT NOT NULL,
+          operation_id TEXT NOT NULL, operation TEXT NOT NULL, payload_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+          attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER, last_error TEXT, created_at INTEGER NOT NULL,
+          UNIQUE(local_account_id,operation_id))''');
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_circle_outbox_pending ON circle_outbox(local_account_id,state,next_attempt_at,id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_circle_summaries_feed ON circle_summaries(local_account_id,activity_at)',
+    );
+    await _createCircleLookupIndexes();
+    await _createCircleNotificationCache();
+  }
+
+  Future<void> _createCircleLookupIndexes() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_circle_profiles_username ON circle_profiles(local_account_id,username COLLATE NOCASE)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_circle_requests_pending ON circle_requests(local_account_id,direction,status,updated_at)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_circle_requests_person ON circle_requests(local_account_id,other_user_id,direction,status)',
+    );
+  }
+
+  Future<void> _createCircleNotificationCache() async {
+    await customStatement(
+      '''CREATE TABLE IF NOT EXISTS circle_notification_cache (
+      local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),
+      notification_id TEXT NOT NULL, actor_name TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0, UNIQUE(local_account_id,notification_id))''',
+    );
+  }
+
+  Future<void> _migrateCirclePlannerSharing() async {
+    final columns = await customSelect('PRAGMA table_info(circle_profiles)')
+        .get();
+    if (!columns.any((row) => row.data['name'] == 'share_planner')) {
+      await customStatement(
+        'ALTER TABLE circle_profiles ADD COLUMN share_planner INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    await _createCirclePlannerTaskCache();
+  }
+
+  Future<void> _migrateCircleSocialProfiles() async {
+    final columns = await customSelect('PRAGMA table_info(circle_profiles)')
+        .get();
+    final existing = columns.map((row) => row.data['name']).toSet();
+    for (final column in {
+      'x_url': 'TEXT',
+      'linkedin_url': 'TEXT',
+      'github_url': 'TEXT',
+      'other_social_label': 'TEXT',
+      'other_social_url': 'TEXT',
+    }.entries) {
+      if (!existing.contains(column.key)) {
+        await customStatement(
+          'ALTER TABLE circle_profiles ADD COLUMN ${column.key} ${column.value}',
+        );
+      }
+    }
+  }
+
+  Future<void> _migrateCircleSocialPlatforms() async {
+    final columns = await customSelect('PRAGMA table_info(circle_profiles)')
+        .get();
+    final existing = columns.map((row) => row.data['name']).toSet();
+    for (final column in {
+      'whatsapp_id': 'TEXT',
+      'instagram_id': 'TEXT',
+      'linkedin_id': 'TEXT',
+      'github_id': 'TEXT',
+      'youtube_id': 'TEXT',
+      'youtube_url': 'TEXT',
+    }.entries) {
+      if (!existing.contains(column.key)) {
+        await customStatement(
+          'ALTER TABLE circle_profiles ADD COLUMN ${column.key} ${column.value}',
+        );
+      }
+    }
+    // These fields belonged to the former arbitrary-social-links UI. Circle
+    // now supports only the five validated platforms in this schema.
+    await customStatement(
+      'UPDATE circle_profiles SET x_url=NULL,other_social_label=NULL,other_social_url=NULL',
+    );
+  }
+
+  Future<void> _createCirclePlannerTaskCache() async {
+    await customStatement('''CREATE TABLE IF NOT EXISTS circle_planner_tasks (
+      local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),
+      owner_user_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      local_date INTEGER NOT NULL,
+      due_time_hhmm TEXT,
+      is_completed INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(local_account_id,owner_user_id,task_id))''');
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_circle_planner_tasks_feed ON circle_planner_tasks(local_account_id,local_date,owner_user_id)',
+    );
+  }
+
+  Future<void> _removeUnusedCircleRowIds() async {
+    const tables = <(String, String, String)>[
+      (
+        'circle_profiles',
+        'local_account_id,auth_user_id,username,display_name,bio,avatar_url,whatsapp_url,instagram_url,is_public,share_progress,share_streak,share_heatmap,updated_at',
+        'local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),auth_user_id TEXT NOT NULL,username TEXT NOT NULL DEFAULT \'\',display_name TEXT NOT NULL DEFAULT \'\',bio TEXT,avatar_url TEXT,whatsapp_url TEXT,instagram_url TEXT,is_public INTEGER NOT NULL DEFAULT 0,share_progress INTEGER NOT NULL DEFAULT 0,share_streak INTEGER NOT NULL DEFAULT 0,share_heatmap INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT (strftime(\'%s\',\'now\') * 1000),UNIQUE(local_account_id,auth_user_id)',
+      ),
+      (
+        'circle_friendships',
+        'local_account_id,friend_user_id,created_at',
+        'local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),friend_user_id TEXT NOT NULL,created_at INTEGER NOT NULL,UNIQUE(local_account_id,friend_user_id)',
+      ),
+      (
+        'circle_requests',
+        'local_account_id,request_id,other_user_id,direction,status,updated_at',
+        'local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),request_id TEXT NOT NULL,other_user_id TEXT NOT NULL,direction TEXT NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(local_account_id,request_id)',
+      ),
+      (
+        'circle_summaries',
+        'local_account_id,owner_user_id,local_date,completed_tasks,total_tasks,streak_days,heatmap_level,activity_at',
+        'local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),owner_user_id TEXT NOT NULL,local_date INTEGER NOT NULL,completed_tasks INTEGER,total_tasks INTEGER,streak_days INTEGER,heatmap_level INTEGER,activity_at INTEGER NOT NULL,UNIQUE(local_account_id,owner_user_id,local_date)',
+      ),
+      (
+        'circle_notification_cache',
+        'local_account_id,notification_id,actor_name,kind,created_at,is_read',
+        'local_account_id INTEGER NOT NULL REFERENCES local_accounts(id),notification_id TEXT NOT NULL,actor_name TEXT NOT NULL,kind TEXT NOT NULL,created_at INTEGER NOT NULL,is_read INTEGER NOT NULL DEFAULT 0,UNIQUE(local_account_id,notification_id)',
+      ),
+    ];
+    for (final (table, columns, definition) in tables) {
+      final temporary = '${table}_without_unused_id';
+      await customStatement('CREATE TABLE $temporary ($definition)');
+      await customStatement(
+        'INSERT INTO $temporary ($columns) SELECT $columns FROM $table',
+      );
+      await customStatement('DROP TABLE $table');
+      await customStatement('ALTER TABLE $temporary RENAME TO $table');
+    }
+    await _createCircleLookupIndexes();
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_circle_summaries_feed ON circle_summaries(local_account_id,activity_at)',
+    );
+  }
 
   Future<void> _migrateV9ToV10() async {
     final syncTables = <String>[
