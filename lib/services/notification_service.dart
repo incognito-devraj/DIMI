@@ -609,6 +609,70 @@ class NotificationService {
     );
   }
 
+  /// Displays an inbox notification created by DIMI Circle's server events.
+  /// Circle notifications keep a stable local ID so polling an unread request
+  /// replaces the same shade item instead of producing duplicates.
+  Future<void> showCircleNotification({
+    required String scope,
+    required String id,
+    required String title,
+    required String body,
+  }) async {
+    if (!_ready) return;
+    var stableId = 17;
+    final scopedId = '$scope|$id';
+    for (final unit in scopedId.codeUnits) {
+      stableId = (stableId * 31 + unit) & 0x7fffffff;
+    }
+    var scopeHash = 17;
+    for (final unit in scope.codeUnits) {
+      scopeHash = (scopeHash * 31 + unit) & 0x7fffffff;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    const prefix = 'dimi_circle_notice_ids_';
+    final key = '$prefix$scopeHash';
+    final ids = (prefs.getStringList(key) ?? const <String>[]).toSet()
+      ..add('$stableId');
+    await prefs.setStringList(key, ids.toList());
+    await _plugin.show(
+      stableId,
+      title,
+      body,
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          _Channel.reminderId,
+          'Reminders',
+          channelDescription: 'Reminder and Circle notifications',
+          importance: Importance.defaultImportance,
+          priority: Priority.defaultPriority,
+          icon: _kNotifIcon,
+          autoCancel: true,
+        ),
+      ),
+    );
+  }
+
+  /// Cancels Circle notifications from another signed-in account before its
+  /// inbox is polled, so account switching cannot surface the prior inbox.
+  Future<void> keepCircleNotificationsForScope(String scope) async {
+    if (!_ready) return;
+    const prefix = 'dimi_circle_notice_ids_';
+    final prefs = await SharedPreferences.getInstance();
+    var scopeHash = 17;
+    for (final unit in scope.codeUnits) {
+      scopeHash = (scopeHash * 31 + unit) & 0x7fffffff;
+    }
+    final keepKey = '$prefix$scopeHash';
+    for (final key in prefs.getKeys().where((key) => key.startsWith(prefix))) {
+      if (key == keepKey) continue;
+      for (final id in prefs.getStringList(key) ?? const <String>[]) {
+        final notificationId = int.tryParse(id);
+        if (notificationId != null) await _plugin.cancel(notificationId);
+      }
+      await prefs.remove(key);
+    }
+  }
+
   Future<void> rescheduleAll(List<Reminder> reminders) async {
     if (!_ready) return;
     // Do NOT call cancelAll() here — it wipes all pending AlarmManager entries

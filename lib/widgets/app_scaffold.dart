@@ -35,6 +35,12 @@ class AppScaffold extends StatelessWidget {
       route: '/todos',
     ),
     _NavItem(
+      label: 'Circle',
+      icon: Icons.people_outline_rounded,
+      activeIcon: Icons.people_rounded,
+      route: '/circle',
+    ),
+    _NavItem(
       label: 'Planner',
       icon: Icons.calendar_today_outlined,
       activeIcon: Icons.calendar_today_rounded,
@@ -61,6 +67,7 @@ class AppScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return PopScope<void>(
       // The tab routes use context.go(), so they do not create a browser/
       // Navigator history entry. Intercept back on non-home tabs and return
@@ -73,12 +80,17 @@ class AppScaffold extends StatelessWidget {
       },
       child: Scaffold(
         backgroundColor: AppColors.background,
-        resizeToAvoidBottomInset: false,
+        resizeToAvoidBottomInset: true,
         body: child,
-        bottomNavigationBar: _DimiBottomNav(
-          currentIndex: currentIndex,
-          onTap: (i) => _onTap(context, i),
-        ),
+        // Let the current screen use the space reclaimed by the keyboard.
+        // Keeping the fixed bottom bar here caused a large empty band above
+        // the keyboard on search and other text-entry screens.
+        bottomNavigationBar: keyboardOpen
+            ? null
+            : _DimiBottomNav(
+                currentIndex: currentIndex,
+                onTap: (i) => _onTap(context, i),
+              ),
       ),
     );
   }

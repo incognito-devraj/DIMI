@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../data/database.dart';
 import '../../providers/profile_providers.dart';
 import '../../providers/task_providers.dart';
+import '../../utils/task_streak.dart';
 import '../../routing/app_router.dart';
 import '../../services/persistent_image_cache.dart';
 import '../../theme/app_theme.dart';
@@ -135,27 +136,9 @@ class _ProfileBody extends ConsumerWidget {
 
     final goalsInProgress = allTasks.where((task) => !task.isCompleted).length;
 
-    // Calculate completed dates.
-    final completedByDate = <DateTime>{};
-
-    for (final task in allTasks) {
-      if (task.isCompleted) {
-        completedByDate.add(
-          DateTime(task.dueDate.year, task.dueDate.month, task.dueDate.day),
-        );
-      }
-    }
-
-    // Calculate current streak.
-    int dayStreak = 0;
-    var checkDate = DateTime.now();
-
-    while (completedByDate.contains(
-      DateTime(checkDate.year, checkDate.month, checkDate.day),
-    )) {
-      dayStreak++;
-      checkDate = checkDate.subtract(const Duration(days: 1));
-    }
+    final dayStreak = currentTaskStreak(
+      allTasks.where((task) => task.isCompleted).map((task) => task.dueDate),
+    );
 
     // Calculate active days.
     final activeDays = <DateTime>{};

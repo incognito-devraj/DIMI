@@ -23,6 +23,8 @@ import 'config/supabase_config.dart';
 import 'services/sync_service.dart';
 import 'features/youtube_playlist/models/youtube_playlist.dart';
 import 'features/youtube_playlist/models/youtube_video.dart';
+import 'features/circle/providers.dart';
+import 'features/circle/data/circle_repository.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -43,7 +45,17 @@ Future<void> main() async {
   // startup work continues in the background so Android never shows a blank
   // window while Supabase, notifications, sync, and rescheduling initialize.
   final db = AppDatabase();
-  db.onLocalMutationSync = () => SyncService(db).syncNow();
+  db.onLocalMutationSync = () async {
+    try {
+      await SyncService(db).syncNow();
+    } finally {
+      // Publish Circle's local Planner aggregate whenever a local mutation is
+      // synced. The summary is queued locally before its network attempt.
+      final circle = CircleRepository(db, SupabaseBootstrap.client);
+      await circle.publishLocalSummaryIfEnabled();
+      await circle.syncPending();
+    }
+  };
   NotificationService.instance.attachDatabase(db);
 
   // Restore the local account context before the first frame. This is a
@@ -124,6 +136,10 @@ Future<void> _finishStartup(
         db,
         onProgress: SyncUiStatus.instance.updateProgress,
       ).syncNow();
+      final circle = CircleRepository(db, SupabaseBootstrap.client);
+      await circle.publishLocalSummaryIfEnabled();
+      await circle.syncPending();
+      await circle.notifications();
       syncSucceeded = true;
     } catch (error, stackTrace) {
       // A remote/RLS outage must not prevent the local-first UI from opening.
@@ -264,7 +280,16 @@ class _DimiAppState extends ConsumerState<DimiApp> with WidgetsBindingObserver {
     bool refreshProviders = true,
   }) async {
     try {
+      await ref.read(circleRepositoryProvider).publishLocalSummaryIfEnabled();
       await _syncService.syncNow(forceFullPull: forceFullPull);
+      final circle = ref.read(circleRepositoryProvider);
+      await circle.syncPending();
+      final activeScope =
+          '${ref.read(databaseProvider).activeAccountId}:${circle.userId ?? ''}';
+      await NotificationService.instance.keepCircleNotificationsForScope(
+        activeScope,
+      );
+      await circle.notifications();
     } finally {
       // Home is kept alive by the shell while other pages are opened. Refresh
       // all local-data providers after hydration so its cards cannot retain
