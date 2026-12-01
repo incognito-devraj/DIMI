@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -90,7 +88,6 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
   late String _educationType;
   late String _academicLevel;
   final Set<String> _dirty = {};
-  Timer? _saveTimer;
   bool _saving = false;
   int _draftRevision = 0;
   String? _saveMessage;
@@ -158,9 +155,8 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
       _values[field] = value;
       _dirty.add(field);
       _draftRevision++;
-      _saveMessage = null;
+      _saveMessage = 'Unsaved changes';
     });
-    _scheduleSave();
   }
 
   void _changeEducationType(String value) {
@@ -169,9 +165,8 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
       _academicLevel = '';
       _dirty.add('education');
       _draftRevision++;
-      _saveMessage = null;
+      _saveMessage = 'Unsaved changes';
     });
-    _saveDraft();
   }
 
   void _changeAcademicLevel(String value) {
@@ -179,19 +174,11 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
       _academicLevel = value;
       _dirty.add('education');
       _draftRevision++;
-      _saveMessage = null;
+      _saveMessage = 'Unsaved changes';
     });
-    _saveDraft();
-  }
-
-  void _scheduleSave() {
-    _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 650), _saveDraft);
   }
 
   Future<void> _saveDraft() async {
-    _saveTimer?.cancel();
-    _saveTimer = null;
     if (_saving || _dirty.isEmpty) return;
     if (_values['name']!.trim().isEmpty) {
       setState(() => _saveMessage = 'Name cannot be empty');
@@ -230,7 +217,6 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
           _saveMessage = 'Saving latest changes…';
         }
       });
-      if (_dirty.isNotEmpty) _scheduleSave();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -242,7 +228,6 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
 
   @override
   void dispose() {
-    _saveTimer?.cancel();
     super.dispose();
   }
 
@@ -289,7 +274,6 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
                     role: role,
                     onNameChanged: (value) => _changeText('name', value),
                     onRoleChanged: (value) => _changeText('role', value),
-                    onCommit: _saveDraft,
                   ),
                 ),
               ],
@@ -307,13 +291,15 @@ class _ProfileBodyState extends ConsumerState<_ProfileBody> {
               educationType: _educationType,
               academicLevel: _academicLevel,
               saveMessage: _saveMessage,
+              isSaving: _saving,
+              hasChanges: _dirty.isNotEmpty,
               onNameChanged: (value) => _changeText('name', value),
               onPhoneChanged: (value) => _changeText('phone', value),
               onRoleChanged: (value) => _changeText('role', value),
               onInstitutionChanged: (value) => _changeText('college', value),
               onEducationTypeChanged: _changeEducationType,
               onAcademicLevelChanged: _changeAcademicLevel,
-              onRetry: _saveDraft,
+              onSave: _saveDraft,
             ),
           ),
         ),
@@ -374,7 +360,6 @@ class _IdentityCard extends StatelessWidget {
     required this.role,
     required this.onNameChanged,
     required this.onRoleChanged,
-    required this.onCommit,
   });
 
   final ProfileTableData profile;
@@ -382,7 +367,6 @@ class _IdentityCard extends StatelessWidget {
   final String role;
   final ValueChanged<String> onNameChanged;
   final ValueChanged<String> onRoleChanged;
-  final VoidCallback onCommit;
 
   @override
   Widget build(BuildContext context) {
@@ -407,7 +391,6 @@ class _IdentityCard extends StatelessWidget {
                     color: AppColors.textPrimary,
                   ),
                   onChanged: onNameChanged,
-                  onEditingComplete: onCommit,
                 ),
                 const SizedBox(height: 8),
                 Container(
@@ -438,7 +421,6 @@ class _IdentityCard extends StatelessWidget {
                             color: AppColors.textPrimary,
                           ),
                           onChanged: onRoleChanged,
-                          onEditingComplete: onCommit,
                         ),
                       ),
                     ],
@@ -460,13 +442,15 @@ class _YourDetailsCard extends StatelessWidget {
     required this.educationType,
     required this.academicLevel,
     required this.saveMessage,
+    required this.isSaving,
+    required this.hasChanges,
     required this.onNameChanged,
     required this.onPhoneChanged,
     required this.onRoleChanged,
     required this.onInstitutionChanged,
     required this.onEducationTypeChanged,
     required this.onAcademicLevelChanged,
-    required this.onRetry,
+    required this.onSave,
   });
 
   final ProfileTableData profile;
@@ -474,13 +458,15 @@ class _YourDetailsCard extends StatelessWidget {
   final String educationType;
   final String academicLevel;
   final String? saveMessage;
+  final bool isSaving;
+  final bool hasChanges;
   final ValueChanged<String> onNameChanged;
   final ValueChanged<String> onPhoneChanged;
   final ValueChanged<String> onRoleChanged;
   final ValueChanged<String> onInstitutionChanged;
   final ValueChanged<String> onEducationTypeChanged;
   final ValueChanged<String> onAcademicLevelChanged;
-  final VoidCallback onRetry;
+  final VoidCallback onSave;
 
   @override
   Widget build(BuildContext context) {
@@ -519,7 +505,6 @@ class _YourDetailsCard extends StatelessWidget {
               value: values['name'] ?? '',
               hint: 'Your name',
               onChanged: onNameChanged,
-              onEditingComplete: onRetry,
             ),
           ),
           _DetailRow(
@@ -555,7 +540,6 @@ class _YourDetailsCard extends StatelessWidget {
               hint: '+91 XXXXX XXXXX',
               keyboardType: TextInputType.phone,
               onChanged: onPhoneChanged,
-              onEditingComplete: onRetry,
             ),
           ),
           _DetailRow(
@@ -565,7 +549,6 @@ class _YourDetailsCard extends StatelessWidget {
               value: values['role'] ?? '',
               hint: 'Student, Engineer…',
               onChanged: onRoleChanged,
-              onEditingComplete: onRetry,
             ),
           ),
           _DetailRow(
@@ -585,7 +568,6 @@ class _YourDetailsCard extends StatelessWidget {
               hint: isSchool ? 'Your school name' : 'Your institution name',
               maxLines: 2,
               onChanged: onInstitutionChanged,
-              onEditingComplete: onRetry,
             ),
           ),
           _DetailRow(
@@ -600,7 +582,6 @@ class _YourDetailsCard extends StatelessWidget {
                     value: academicLevel,
                     hint: 'Academic level',
                     onChanged: onAcademicLevelChanged,
-                    onEditingComplete: onRetry,
                   )
                 : _DropdownValue<String>(
                     value: academicLevel,
@@ -611,12 +592,26 @@ class _YourDetailsCard extends StatelessWidget {
                     emptyLabel: 'Select',
                   ),
           ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: isSaving || !hasChanges ? null : onSave,
+              icon: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_outlined),
+              label: Text(isSaving ? 'Saving…' : 'Save Changes'),
+            ),
+          ),
           if (saveMessage != null) ...[
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerRight,
               child: InkWell(
-                onTap: saveMessage!.startsWith('Could not') ? onRetry : null,
                 child: Text(
                   saveMessage!,
                   style: TextStyle(
@@ -744,7 +739,6 @@ class _InlineEditor extends StatefulWidget {
     this.style,
     this.keyboardType,
     this.maxLines = 1,
-    this.onEditingComplete,
   });
 
   final String value;
@@ -753,7 +747,6 @@ class _InlineEditor extends StatefulWidget {
   final TextStyle? style;
   final TextInputType? keyboardType;
   final int maxLines;
-  final VoidCallback? onEditingComplete;
 
   @override
   State<_InlineEditor> createState() => _InlineEditorState();
@@ -785,7 +778,6 @@ class _InlineEditorState extends State<_InlineEditor> {
   void _onFocusChanged() {
     if (!_focusNode.hasFocus && _editing && mounted) {
       setState(() => _editing = false);
-      widget.onEditingComplete?.call();
     }
   }
 
