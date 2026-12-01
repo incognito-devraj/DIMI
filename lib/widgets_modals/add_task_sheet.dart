@@ -24,6 +24,22 @@ Future<void> showAddTaskSheet(
   Task? existingTask,
   bool plannerEntry = false,
 }) async {
+  if (plannerEntry && existingTask == null && initialDate != null) {
+    final today = DateTime.now();
+    final requestedDate = DateTime(
+      initialDate.year,
+      initialDate.month,
+      initialDate.day,
+    );
+    if (requestedDate.isBefore(DateTime(today.year, today.month, today.day))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Planner events can only be added for today or later.'),
+        ),
+      );
+      return;
+    }
+  }
   final saved = await showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
@@ -190,11 +206,14 @@ class _AddTaskSheetState extends ConsumerState<_AddTaskSheet> {
 
   Future<void> _pickDate() async {
     await _dismissKeyboardForPicker();
+    final now = DateTime.now();
     final picked = await showDatePicker(
       context: context,
       initialDate: _dueDate,
-      firstDate: DateTime.now().subtract(const Duration(days: 365)),
-      lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
+      firstDate: widget.plannerEntry
+          ? DateTime(now.year, now.month, now.day)
+          : now.subtract(const Duration(days: 365)),
+      lastDate: now.add(const Duration(days: 365 * 3)),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: Theme.of(ctx).colorScheme.copyWith(
@@ -274,6 +293,16 @@ class _AddTaskSheetState extends ConsumerState<_AddTaskSheet> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+    final dueDate = DateTime(_dueDate.year, _dueDate.month, _dueDate.day);
+    final now = DateTime.now();
+    if (widget.plannerEntry &&
+        dueDate.isBefore(DateTime(now.year, now.month, now.day))) {
+      setState(
+        () => _timeError =
+            'Planner events can only be scheduled for today or later.',
+      );
+      return;
+    }
     if (widget.plannerEntry && _dueTime == null) {
       setState(() => _timeError = 'Select a time before creating the event.');
       return;
@@ -284,8 +313,6 @@ class _AddTaskSheetState extends ConsumerState<_AddTaskSheet> {
     final savedTitle = widget.plannerEntry
         ? _titleCtrl.text.trim()
         : formatTodoTitle(_titleCtrl.text);
-    final dueDate = DateTime(_dueDate.year, _dueDate.month, _dueDate.day);
-
     int? savedTaskId;
     Reminder? reminderToSchedule;
     final db = ref.read(databaseProvider);

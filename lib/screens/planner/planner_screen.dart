@@ -327,7 +327,9 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final showDayFab = _showAddButton && _view == 0;
+    final selectedDateIsPast = _dateOnly(_selected)
+        .isBefore(_dateOnly(DateTime.now()));
+    final showDayFab = _showAddButton && _view == 0 && !selectedDateIsPast;
     final shareTasks = switch (_view) {
       0 => ref.watch(tasksForDateProvider(_dateOnly(_selected))).valueOrNull,
       1 =>
