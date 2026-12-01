@@ -1,3 +1,17 @@
+What's new in DIMI 2.0.0
+
+Make progress together with Circle, plus a clearer way to share your plans.
+
+• Find people by username, send or accept Circle requests, and see your friends' shared daily planner tasks, completion, streaks, and activity heatmaps.
+• Choose what you share with Circle friends: your streak, activity heatmap, and planner events.
+• Open Circle profiles to see their current streak and the social accounts they chose to share.
+• Share a cleaner Planner image with your profile photo and name, the selected date, a completion summary, and easy-to-read event cards.
+• Keep your personal details up to date with inline editing on the Profile page.
+• Keep your day-to-day data available offline while DIMI syncs when you are back online.
+
+Thanks for using DIMI!
+
+---
 What's new in DIMI 1.0.3
 
 A smoother, more dependable day-to-day experience.
