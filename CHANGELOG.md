@@ -1,15 +1,13 @@
-# DIMI 2.0.1 — Smoother reminders and in-app updates
+DIMI 2.0.1 — Smoother reminders and in-app updates
 
-DIMI 2.0.1 makes reminders and Planner events easier to manage, and lets you
-download app updates from inside DIMI.
+WHAT'S NEW
+Planner events can now be added only for today or a future date. If a full-screen reminder ends without an action, DIMI snoozes it for five minutes and updates the linked Planner event. Tap the follow-up notification to open Planner at that event. Updates now download inside DIMI with visible progress; Android asks you to confirm installation. Circle, offline data, and Supabase sync remain available.
 
-- Planner events can now be added only for today or a future date.
-- If a full-screen reminder finishes ringing without an action, DIMI snoozes it
-  for five minutes and updates the linked Planner event time.
-- Tap the remaining reminder notification to open Planner at that event.
-- Download updates inside DIMI with progress shown on screen; Android then asks
-  you to confirm installation.
-- Continue sharing daily plans, streaks, activity and Planner images with Circle.
+FIRST INSTALL
+If your installed app is v2.0.0, install DIMI 2.0.1 once from the DIMI.apk release asset. Version 2.0.0 opens the download outside the app, so its updater cannot be changed remotely. Android may ask you to allow installation from the app you used to open the APK.
+
+FUTURE UPDATES
+After installing v2.0.1, open Settings > Updates in DIMI, tap Check for Updates, then Download update. DIMI downloads the APK in the app and shows progress. Android then displays its normal installation confirmation. The download does not open Chrome or GitHub.
 
 Thanks for using DIMI!
 
