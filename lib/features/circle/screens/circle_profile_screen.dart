@@ -41,6 +41,8 @@ class CircleProfileScreen extends ConsumerWidget {
                       avatarUrl: avatar,
                       displayName: profile['display_name']?.toString() ?? '',
                       username: profile['username']?.toString() ?? '',
+                      onEditUsername: () =>
+                          _showUsernameEditor(context, ref, profile),
                     ),
                   ],
                 ),
@@ -57,7 +59,7 @@ class CircleProfileScreen extends ConsumerWidget {
                     _ProfileActionCard(
                       icon: Icons.person_outline_rounded,
                       title: 'Personal Info',
-                      subtitle: 'Edit your name and username',
+                      subtitle: 'Edit your display name',
                       onTap: () => _showPersonalInfo(context, ref, profile),
                     ),
                     const SizedBox(height: 8),
@@ -140,11 +142,13 @@ class _IdentityHero extends StatelessWidget {
     required this.avatarUrl,
     required this.displayName,
     required this.username,
+    required this.onEditUsername,
   });
 
   final String? avatarUrl;
   final String displayName;
   final String username;
+  final VoidCallback onEditUsername;
 
   @override
   Widget build(BuildContext context) => SizedBox(
@@ -223,15 +227,33 @@ class _IdentityHero extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 3),
-              Text(
-                '@$username',
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: AppColors.textSecondary,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      '@$username',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: onEditUsername,
+                    tooltip: 'Edit Circle username',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 34,
+                      height: 34,
+                    ),
+                    icon: const Icon(Icons.edit_rounded, size: 16),
+                    color: AppColors.textSecondary,
+                  ),
+                ],
               ),
             ],
           ),
@@ -475,9 +497,6 @@ Future<void> _showPersonalInfo(
   final displayName = TextEditingController(
     text: current['display_name']?.toString() ?? '',
   );
-  final username = TextEditingController(
-    text: current['username']?.toString() ?? '',
-  );
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -486,28 +505,63 @@ Future<void> _showPersonalInfo(
       title: 'Personal Info',
       onSave: () async {
         final name = displayName.text.trim();
+        if (name.isEmpty) {
+          throw const FormatException('Enter a display name.');
+        }
+        await _saveProfile(ref, current, {'display_name': name});
+      },
+      children: [_InputField(label: 'Display name', controller: displayName)],
+    ),
+  );
+  displayName.dispose();
+}
+
+Future<void> _showUsernameEditor(
+  BuildContext context,
+  WidgetRef ref,
+  Map<String, dynamic> current,
+) async {
+  final username = TextEditingController(
+    text: current['username']?.toString() ?? '',
+  );
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetContext) => _EditSheet(
+      title: 'Circle username',
+      onSave: () async {
         final handle = username.text
             .trim()
             .replaceFirst(RegExp(r'^@'), '')
             .toLowerCase();
-        if (name.isEmpty || !RegExp(r'^[a-z0-9._]{3,30}$').hasMatch(handle)) {
+        if (!RegExp(r'^[a-z0-9._]{4,24}$').hasMatch(handle)) {
           throw const FormatException(
-            'Enter a name and a username (3â€“30 letters, numbers, dots or underscores).',
+            'Use 4–24 lowercase letters, numbers, dots, or underscores.',
           );
         }
-        await _saveProfile(ref, current, {
-          'display_name': name,
-          'username': handle,
-        });
+        if (handle != current['username']?.toString()) {
+          final available = await ref
+              .read(circleRepositoryProvider)
+              .usernameAvailable(handle);
+          if (available == false) {
+            throw const FormatException(
+              'That username is already taken. Choose another.',
+            );
+          }
+        }
+        await _saveProfile(ref, current, {'username': handle});
       },
       children: [
-        _InputField(label: 'Display name', controller: displayName),
-        const SizedBox(height: 12),
         _InputField(label: 'Username', controller: username, prefixText: '@'),
+        const SizedBox(height: 8),
+        const Text(
+          'Your username is unique and is used to find you in Circle.',
+          style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+        ),
       ],
     ),
   );
-  displayName.dispose();
   username.dispose();
 }
 

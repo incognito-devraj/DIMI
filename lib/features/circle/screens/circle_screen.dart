@@ -237,7 +237,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
   void _onInlineSearchChanged(String value) {
     _searchDebounce?.cancel();
     final generation = ++_inlineSearchGeneration;
-    final query = value.trim();
+    final query = value.trim().replaceFirst(RegExp(r'^@'), '').toLowerCase();
     if (query.length < 4) {
       setState(() {
         _inlineSearching = false;

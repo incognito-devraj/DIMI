@@ -903,17 +903,53 @@ class CircleRepository {
   Future<List<Map<String, dynamic>>> search(String query) async =>
       (await searchWithStatus(query)).users;
 
+  /// Returns null when availability cannot be checked online. The database's
+  /// UNIQUE constraint remains authoritative for concurrent/offline edits.
+  Future<bool?> usernameAvailable(String username) async {
+    final normalized = username.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9._]{4,24}$').hasMatch(normalized)) {
+      throw const CircleException('Enter a valid Circle username.');
+    }
+    final api = client;
+    final uid = userId;
+    final accountId = _accountId;
+    if (api == null || uid == null) return null;
+    if (!await _isBoundContext(accountId, uid)) {
+      throw const CircleException(
+        'Your account is still switching. Try again in a moment.',
+      );
+    }
+    try {
+      final result = await api
+          .rpc('circle_username_available', params: {'candidate': normalized})
+          .timeout(const Duration(seconds: 4));
+      if (!await _isBoundContext(accountId, uid)) {
+        throw const CircleException(
+          'Your account changed. Please try saving the username again.',
+        );
+      }
+      return result == true;
+    } catch (error) {
+      if (error is CircleException) rethrow;
+      return null;
+    }
+  }
+
   Future<({List<Map<String, dynamic>> users, bool offline})> searchWithStatus(
     String query,
   ) async {
     final currentUid = userId;
     final accountId = _accountId;
-    if (currentUid == null || query.trim().length < 4) {
+    final normalizedQuery = query
+        .trim()
+        .replaceFirst(RegExp(r'^@'), '')
+        .toLowerCase();
+    if (currentUid == null || normalizedQuery.length < 4) {
       return (users: const <Map<String, dynamic>>[], offline: false);
     }
     try {
       final results = await _rpcList('circle_search_users', {
-        'query': query.trim().replaceFirst('@', ''),
+        'query': normalizedQuery,
       }).timeout(const Duration(seconds: 4));
       if (userId != currentUid ||
           !await _isBoundContext(accountId, currentUid)) {
@@ -972,7 +1008,7 @@ class CircleRepository {
         return (users: const <Map<String, dynamic>>[], offline: true);
       }
       return (
-        users: await _cachedSearch(query, accountId, currentUid),
+        users: await _cachedSearch(normalizedQuery, accountId, currentUid),
         offline: true,
       );
     }
@@ -1081,7 +1117,7 @@ class CircleRepository {
     String uid,
   ) async {
     final prefix = query.trim().replaceFirst('@', '').toLowerCase();
-    if (!RegExp(r'^[a-z0-9_.]{3,24}$').hasMatch(prefix)) return const [];
+    if (!RegExp(r'^[a-z0-9_.]{4,24}$').hasMatch(prefix)) return const [];
     final rows = await db
         .customSelect(
           '''SELECT p.auth_user_id AS user_id,p.username,p.display_name,p.avatar_url,

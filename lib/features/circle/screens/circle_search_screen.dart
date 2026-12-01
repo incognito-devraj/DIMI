@@ -46,8 +46,8 @@ class _CircleSearchScreenState extends ConsumerState<CircleSearchScreen> {
     // Invalidate an in-flight response immediately, including when the user
     // clears the field or drops below the minimum query length.
     _gen++;
-    final q = val.trim().replaceFirst('@', '');
-    if (q.length < 3) {
+    final q = val.trim().replaceFirst(RegExp(r'^@'), '').toLowerCase();
+    if (q.length < 4) {
       setState(() {
         _searching = false;
         _results = const [];
@@ -108,8 +108,11 @@ class _CircleSearchScreenState extends ConsumerState<CircleSearchScreen> {
         case 'friend':
           await _repo.removeFriend(target);
       }
-      final q = _searchCtrl.text.trim().replaceFirst('@', '');
-      if (q.length >= 3) await _search(q);
+      final q = _searchCtrl.text
+          .trim()
+          .replaceFirst(RegExp(r'^@'), '')
+          .toLowerCase();
+      if (q.length >= 4) await _search(q);
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
@@ -126,8 +129,11 @@ class _CircleSearchScreenState extends ConsumerState<CircleSearchScreen> {
   Future<void> _openProfile(Map<String, dynamic> user) async {
     await context.push('/circle/profile', extra: user);
     if (!mounted) return;
-    final q = _searchCtrl.text.trim().replaceFirst('@', '');
-    if (q.length >= 3) await _search(q);
+    final q = _searchCtrl.text
+        .trim()
+        .replaceFirst(RegExp(r'^@'), '')
+        .toLowerCase();
+    if (q.length >= 4) await _search(q);
   }
 
   @override
@@ -173,7 +179,7 @@ class _CircleSearchScreenState extends ConsumerState<CircleSearchScreen> {
                 focusNode: _focus,
                 onChanged: _onChanged,
                 decoration: InputDecoration(
-                  hintText: 'Search username...',
+                  hintText: '@username (4–24 characters)',
                   prefixIcon: const Icon(
                     Icons.search_rounded,
                     color: AppColors.textSecondary,
@@ -254,10 +260,10 @@ class _CircleSearchScreenState extends ConsumerState<CircleSearchScreen> {
                           Text(
                             _searchCtrl.text
                                         .trim()
-                                        .replaceFirst('@', '')
+                                        .replaceFirst(RegExp(r'^@'), '')
                                         .length <
-                                    3
-                                ? 'Type at least 3 characters\nto search users'
+                                    4
+                                ? 'Type at least 4 username characters\nto search Circle'
                                 : 'No users found',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
