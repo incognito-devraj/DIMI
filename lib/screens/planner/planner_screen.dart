@@ -305,7 +305,7 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
           dateLabel: _headerLabel(),
           events: events,
           profileName: profile?.name ?? 'DIMI user',
-          profileEmail: profile?.email ?? '',
+          profileImagePath: profile?.photoPath,
         );
       } else {
         final profile = ref.read(profileProvider).valueOrNull;

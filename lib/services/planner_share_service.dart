@@ -132,13 +132,13 @@ abstract final class PlannerShareService {
     required String dateLabel,
     required List<PlannerShareEvent> events,
     String profileName = 'DIMI user',
-    String profileEmail = '',
+    String? profileImagePath,
   }) async {
     final png = await renderImage(
       dateLabel: dateLabel,
       events: events,
       profileName: profileName,
-      profileEmail: profileEmail,
+      profileImagePath: profileImagePath,
     );
     final directory = await getTemporaryDirectory();
     final shareDirectory = Directory('${directory.path}/planner_share');
@@ -159,7 +159,7 @@ abstract final class PlannerShareService {
     required String dateLabel,
     required List<PlannerShareEvent> events,
     String profileName = 'DIMI user',
-    String profileEmail = '',
+    String? profileImagePath,
   }) async {
     final logo = await (_logoImage ??= _decodeAssetImage(
       'assets/logos/dimi_splash_logo.png',
@@ -169,6 +169,7 @@ abstract final class PlannerShareService {
       'assets/Greeting/GreetingsBG.png',
       targetWidth: 1440,
     ));
+    final avatar = await _decodeProfileImage(profileImagePath);
     const width = 360.0;
     const horizontal = 16.0;
     const gap = 10.0;
@@ -180,38 +181,56 @@ abstract final class PlannerShareService {
         profileName.trim().isEmpty || profileName == 'DIMI user'
         ? 'My'
         : profileName.trim();
-    final heading = _textPainter(
-      '$normalizedName\'s Planner',
-      fontSize: 29,
-      color: const Color(0xFF21150F),
-      weight: FontWeight.w600,
-      maxWidth: width - 32,
-    );
-    final datePainter = _textPainter(
-      dateLabel,
-      fontSize: 16,
-      color: const Color(0xFF625B56),
-      weight: FontWeight.w500,
-      maxWidth: width - 32,
-    );
-    final summary = _textPainter(
-      '${events.length} event${events.length == 1 ? '' : 's'}  ·  $completedCount completed',
-      fontSize: 12,
-      color: const Color(0xFF482512),
-      weight: FontWeight.w700,
-      maxWidth: width - 76,
-    );
-    heading.layout(maxWidth: width - 32);
-    datePainter.layout(maxWidth: width - 32);
-    summary.layout(maxWidth: width - 76);
-    const headerLeft = 25.0;
+    const headerLeft = horizontal;
     const logoTop = 12.0;
-    const logoSize = 46.0;
-    const brandTop = 61.0;
-    const headingTop = 106.0;
-    final dateTop = headingTop + heading.height + 4;
-    final summaryTop = dateTop + datePainter.height + 14;
-    final cardsTop = summaryTop + 48;
+    const logoSize = 42.0;
+    const identityTop = 64.0;
+    const avatarSize = 24.0;
+    const summaryTop = 118.0;
+    const summaryHeight = 38.0;
+    const cardsTop = summaryTop + summaryHeight + 12;
+    const summaryLeftWidth = 146.0;
+    final datePainter = TextPainter(
+      text: TextSpan(
+        text: dateLabel,
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: Color(0xFF482512),
+        ),
+      ),
+      maxLines: 1,
+      ellipsis: '…',
+      textDirection: ui.TextDirection.ltr,
+    )..layout(maxWidth: summaryLeftWidth - 24);
+    final summary = TextPainter(
+      text: TextSpan(
+        text:
+            '${events.length} event${events.length == 1 ? '' : 's'} · $completedCount completed',
+        style: const TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFF482512),
+        ),
+      ),
+      maxLines: 1,
+      ellipsis: '…',
+      textDirection: ui.TextDirection.ltr,
+    )..layout(maxWidth: cardWidth - summaryLeftWidth - 20);
+    final namePainter = TextPainter(
+      text: TextSpan(
+        text: normalizedName,
+        style: const TextStyle(
+          fontSize: 10,
+          height: 1.12,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFF21150F),
+        ),
+      ),
+      maxLines: 2,
+      ellipsis: '…',
+      textDirection: ui.TextDirection.ltr,
+    )..layout(maxWidth: width - horizontal * 2 - avatarSize - 24);
     final titlePainters = events
         .map(
           (event) => _textPainter(
@@ -226,7 +245,7 @@ abstract final class PlannerShareService {
     final rowHeights = titlePainters
         .map(
           (painter) =>
-              (painter.height + 34).clamp(64.0, double.infinity).toDouble(),
+              (painter.height + 26).clamp(48.0, double.infinity).toDouble(),
         )
         .toList();
     final rowsHeight =
@@ -271,15 +290,64 @@ abstract final class PlannerShareService {
       logoRect,
       Paint()..filterQuality = FilterQuality.high,
     );
-    _drawHomeBrand(canvas, Offset(headerLeft, brandTop), logoWidth: logoSize);
-    heading.paint(canvas, Offset((width - heading.width) / 2, headingTop));
-    datePainter.paint(canvas, Offset((width - datePainter.width) / 2, dateTop));
-    final summaryWidth = summary.width + 59;
+    final identityWidth = avatarSize + 12 + namePainter.width;
+    final identityLeft = (width - identityWidth) / 2;
+    final avatarCenter = Offset(
+      identityLeft + avatarSize / 2,
+      identityTop + avatarSize / 2,
+    );
+    canvas.drawCircle(
+      avatarCenter,
+      avatarSize / 2 + 2,
+      Paint()..color = Colors.white,
+    );
+    final avatarRect = Rect.fromCircle(
+      center: avatarCenter,
+      radius: avatarSize / 2,
+    );
+    if (avatar != null) {
+      canvas.save();
+      canvas.clipPath(Path()..addOval(avatarRect));
+      canvas.drawImageRect(
+        avatar,
+        _coverSourceRect(avatar, avatarRect),
+        avatarRect,
+        Paint()..filterQuality = FilterQuality.high,
+      );
+      canvas.restore();
+    } else {
+      canvas.drawCircle(
+        avatarCenter,
+        avatarSize / 2,
+        Paint()..color = AppColors.accent,
+      );
+      final initial = _textPainter(
+        normalizedName.isEmpty ? 'D' : normalizedName[0].toUpperCase(),
+        fontSize: 24,
+        color: Colors.white,
+        weight: FontWeight.w700,
+        maxWidth: avatarSize,
+      )..layout(maxWidth: avatarSize);
+      initial.paint(
+        canvas,
+        Offset(
+          avatarCenter.dx - initial.width / 2,
+          avatarCenter.dy - initial.height / 2,
+        ),
+      );
+    }
+    namePainter.paint(
+      canvas,
+      Offset(
+        identityLeft + avatarSize + 12,
+        identityTop + (avatarSize - namePainter.height) / 2,
+      ),
+    );
     final summaryRect = Rect.fromLTWH(
-      (width - summaryWidth) / 2,
+      horizontal,
       summaryTop,
-      summaryWidth,
-      38,
+      cardWidth,
+      summaryHeight,
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(summaryRect, const Radius.circular(20)),
@@ -292,9 +360,28 @@ abstract final class PlannerShareService {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1,
     );
-    _drawCalendarIcon(canvas, Offset(summaryRect.left + 14, summaryTop + 11));
-    summary.paint(canvas, Offset(summaryRect.left + 37, summaryTop + 12));
-
+    final summaryDividerX = summaryRect.left + summaryLeftWidth;
+    canvas.drawLine(
+      Offset(summaryDividerX, summaryTop + 10),
+      Offset(summaryDividerX, summaryTop + summaryHeight - 10),
+      Paint()
+        ..color = const Color(0x557A5A43)
+        ..strokeWidth = 1,
+    );
+    datePainter.paint(
+      canvas,
+      Offset(
+        summaryRect.left + 12,
+        summaryTop + (summaryHeight - datePainter.height) / 2,
+      ),
+    );
+    summary.paint(
+      canvas,
+      Offset(
+        summaryDividerX + 10,
+        summaryTop + (summaryHeight - summary.height) / 2,
+      ),
+    );
     var y = cardsTop;
     for (var index = 0; index < events.length; index++) {
       final event = events[index];
@@ -398,6 +485,7 @@ abstract final class PlannerShareService {
     final data = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
     picture.dispose();
+    avatar?.dispose();
     if (data == null) throw StateError('Could not create Planner image.');
     return data.buffer.asUint8List();
   }
@@ -435,29 +523,28 @@ abstract final class PlannerShareService {
     painter.paint(canvas, offset);
   }
 
-  static void _drawHomeBrand(
-    Canvas canvas,
-    Offset offset, {
-    required double logoWidth,
-  }) {
-    final painter = TextPainter(
-      text: const TextSpan(
-        text: 'DIMI',
-        style: TextStyle(
-          fontFamily: 'Poppins',
-          fontSize: 16,
-          height: 1,
-          fontWeight: FontWeight.w700,
-          color: AppColors.textPrimary,
-          letterSpacing: 1.0,
-        ),
-      ),
-      textDirection: ui.TextDirection.ltr,
-    )..layout(maxWidth: logoWidth);
-    painter.paint(
-      canvas,
-      Offset(offset.dx + (logoWidth - painter.width) / 2, offset.dy),
-    );
+  static Future<ui.Image?> _decodeProfileImage(String? path) async {
+    if (path == null || path.trim().isEmpty) return null;
+    try {
+      final normalizedPath = path.trim();
+      final Uint8List bytes;
+      if (normalizedPath.startsWith('https://')) {
+        final data = await NetworkAssetBundle(Uri.parse(normalizedPath))
+            .load(normalizedPath)
+            .timeout(const Duration(seconds: 3));
+        bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      } else {
+        final file = File(normalizedPath);
+        if (!await file.exists()) return null;
+        bytes = await file.readAsBytes();
+      }
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 256);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      return frame.image;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Rect _coverSourceRect(
@@ -482,44 +569,6 @@ abstract final class PlannerShareService {
       (image.height - cropHeight) / 2,
       image.width.toDouble(),
       cropHeight,
-    );
-  }
-
-  static void _drawCalendarIcon(Canvas canvas, Offset offset) {
-    final outline = RRect.fromRectAndRadius(
-      Rect.fromLTWH(offset.dx, offset.dy + 2, 13, 12),
-      const Radius.circular(2),
-    );
-    final paint = Paint()
-      ..color = const Color(0xFF482512)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    canvas.drawRRect(outline, paint);
-    canvas.drawLine(
-      Offset(offset.dx, offset.dy + 6),
-      Offset(offset.dx + 13, offset.dy + 6),
-      paint,
-    );
-    canvas.drawLine(
-      Offset(offset.dx + 3, offset.dy),
-      Offset(offset.dx + 3, offset.dy + 4),
-      paint,
-    );
-    canvas.drawLine(
-      Offset(offset.dx + 10, offset.dy),
-      Offset(offset.dx + 10, offset.dy + 4),
-      paint,
-    );
-    final check = Path()
-      ..moveTo(offset.dx + 3, offset.dy + 10)
-      ..lineTo(offset.dx + 5, offset.dy + 12)
-      ..lineTo(offset.dx + 9, offset.dy + 8);
-    canvas.drawPath(
-      check,
-      paint
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
     );
   }
 
