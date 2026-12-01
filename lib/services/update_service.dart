@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../config/app_config.dart';
@@ -22,14 +23,12 @@ class UpdateResultAvailable extends UpdateResult {
     required this.latestVersion,
     required this.releaseNotes,
     required this.apkAssetUrl,
-    required this.releasePageUrl,
   });
 
   final String currentVersion;
   final String latestVersion;
   final String releaseNotes;
   final String? apkAssetUrl; // null if no APK asset found in the release
-  final String releasePageUrl;
 }
 
 class UpdateResultError extends UpdateResult {
@@ -41,24 +40,19 @@ class UpdateResultError extends UpdateResult {
 
 class GitHubRelease {
   GitHubRelease({
-    required this.tagName,
     required this.version,
     required this.releaseNotes,
     required this.apkAssetUrl,
-    required this.htmlUrl,
   });
 
-  final String tagName;
   final String version; // tagName without leading 'v'
   final String releaseNotes;
   final String? apkAssetUrl;
-  final String htmlUrl;
 
   factory GitHubRelease.fromJson(Map<String, dynamic> json) {
     final rawTag = (json['tag_name'] as String? ?? '').trim();
     final version = rawTag.startsWith('v') ? rawTag.substring(1) : rawTag;
     final releaseNotes = (json['body'] as String? ?? '').trim();
-    final htmlUrl = (json['html_url'] as String? ?? '').trim();
 
     // Only offer the APK download link when the expected release asset exists.
     String? apkAssetUrl;
@@ -75,11 +69,9 @@ class GitHubRelease {
     }
 
     return GitHubRelease(
-      tagName: rawTag,
       version: version,
       releaseNotes: releaseNotes,
       apkAssetUrl: apkAssetUrl,
-      htmlUrl: htmlUrl,
     );
   }
 }
@@ -146,6 +138,68 @@ class UpdateService {
 
   static final UpdateService instance = UpdateService._();
 
+  Future<File> downloadApk(
+    String url, {
+    required void Function(double progress) onProgress,
+  }) async {
+    final client = http.Client();
+    final directory = await getTemporaryDirectory();
+    final updateDirectory = Directory('${directory.path}/updates');
+    await updateDirectory.create(recursive: true);
+    final destination = File(
+      '${updateDirectory.path}/${AppConfig.apkAssetName}',
+    );
+    final partial = File('${destination.path}.part');
+
+    try {
+      final request = http.Request('GET', Uri.parse(url));
+      request.headers['Accept'] = 'application/octet-stream';
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException('Download failed (HTTP ${response.statusCode}).');
+      }
+
+      final total = response.contentLength ?? 0;
+      var received = 0;
+      final sink = partial.openWrite();
+      try {
+        await for (final chunk in response.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (total > 0) onProgress(received / total);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      if (received < 4)
+        throw const FormatException('Downloaded APK is incomplete.');
+      final header = await partial.open().then((file) async {
+        try {
+          return await file.read(4);
+        } finally {
+          await file.close();
+        }
+      });
+      if (header[0] != 0x50 || header[1] != 0x4b) {
+        throw const FormatException(
+          'The release did not return a valid APK file.',
+        );
+      }
+      if (await destination.exists()) await destination.delete();
+      await partial.rename(destination.path);
+      onProgress(1);
+      return destination;
+    } catch (_) {
+      if (await partial.exists()) await partial.delete();
+      rethrow;
+    } finally {
+      client.close();
+    }
+  }
+
   // ── Check for updates ─────────────────────────────────────────────────────
 
   Future<UpdateResult> checkForUpdates() async {
@@ -211,7 +265,7 @@ class UpdateService {
 
     // 5. Build model.
     final release = GitHubRelease.fromJson(json);
-    if (release.version.isEmpty || release.htmlUrl.isEmpty) {
+    if (release.version.isEmpty) {
       return UpdateResultError(message: 'Release information is incomplete.');
     }
 
@@ -232,7 +286,6 @@ class UpdateService {
             ? 'No release notes provided.'
             : release.releaseNotes,
         apkAssetUrl: release.apkAssetUrl,
-        releasePageUrl: release.htmlUrl,
       );
     }
     return UpdateResultUpToDate(currentVersion: localVersion);

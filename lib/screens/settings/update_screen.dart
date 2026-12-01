@@ -1,7 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
@@ -26,6 +28,12 @@ class _UpdateScreenState extends State<UpdateScreen> {
   UpdateResultAvailable? _updateResult;
   String _errorMessage = '';
   DateTime? _lastChecked;
+  bool _downloadingApk = false;
+  double _downloadProgress = 0;
+  File? _downloadedApk;
+  static const _installerChannel = MethodChannel(
+    'com.dimi.dimi_app/update_installer',
+  );
 
   @override
   void initState() {
@@ -60,16 +68,61 @@ class _UpdateScreenState extends State<UpdateScreen> {
 
   // ── Download ───────────────────────────────────────────────────────────────
 
-  Future<void> _openApkDownload() async {
+  Future<void> _downloadApk() async {
     final url = _updateResult?.apkAssetUrl;
-    if (url == null) return;
-    final opened = await launchUrl(
-      Uri.parse(url),
-      mode: LaunchMode.externalApplication,
-    );
-    if (!opened && mounted) {
+    if (url == null || _downloadingApk) return;
+    setState(() {
+      _downloadingApk = true;
+      _downloadProgress = 0;
+    });
+    try {
+      final file = await UpdateService.instance.downloadApk(
+        url,
+        onProgress: (progress) {
+          if (mounted) setState(() => _downloadProgress = progress);
+        },
+      );
+      if (!mounted) return;
+      setState(() => _downloadedApk = file);
+      await _installDownloadedApk();
+    } catch (error) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open the APK download page.')),
+        SnackBar(content: Text('Could not download the update: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _downloadingApk = false);
+    }
+  }
+
+  Future<void> _installDownloadedApk() async {
+    final file = _downloadedApk;
+    if (file == null) return;
+    try {
+      final status = await _installerChannel.invokeMethod<String>(
+        'installApk',
+        {'path': file.path},
+      );
+      if (!mounted) return;
+      if (status == 'permission_required') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Allow DIMI to install apps, then tap Install update.',
+            ),
+          ),
+        );
+      } else if (status != 'opened') {
+        throw PlatformException(code: 'installer_unavailable');
+      }
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not open the Android installer: ${error.message ?? error.code}',
+          ),
+        ),
       );
     }
   }
@@ -364,10 +417,28 @@ class _UpdateScreenState extends State<UpdateScreen> {
           if (release.apkAssetUrl != null)
             SizedBox(
               width: double.infinity,
-              child: ElevatedButton(
-                style: _darkButtonStyle,
-                onPressed: _openApkDownload,
-                child: const Text('Download APK'),
+              child: Column(
+                children: [
+                  if (_downloadingApk) ...[
+                    LinearProgressIndicator(value: _downloadProgress),
+                    const SizedBox(height: 8),
+                  ],
+                  ElevatedButton(
+                    style: _darkButtonStyle,
+                    onPressed: _downloadingApk
+                        ? null
+                        : _downloadedApk == null
+                        ? _downloadApk
+                        : _installDownloadedApk,
+                    child: Text(
+                      _downloadingApk
+                          ? 'Downloading ${(100 * _downloadProgress).round()}%'
+                          : _downloadedApk == null
+                          ? 'Download update'
+                          : 'Install update',
+                    ),
+                  ),
+                ],
               ),
             )
           else
@@ -378,7 +449,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: const Text(
-                'APK not found in this release. Download manually on GitHub.',
+                'The in-app update package is not available yet. Please check again later.',
                 style: TextStyle(
                   fontFamily: 'Inter',
                   fontSize: 13,
@@ -388,23 +459,6 @@ class _UpdateScreenState extends State<UpdateScreen> {
               ),
             ),
           const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: TextButton(
-              onPressed: () => launchUrl(
-                Uri.parse(release.releasePageUrl),
-                mode: LaunchMode.externalApplication,
-              ),
-              child: const Text(
-                'View on GitHub',
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  color: AppColors.info,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
           SizedBox(
             width: double.infinity,
             child: TextButton(

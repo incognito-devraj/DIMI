@@ -1,4 +1,21 @@
-What's new in DIMI 2.0.0
+# DIMI 2.0.1 — Smoother reminders and in-app updates
+
+DIMI 2.0.1 makes reminders and Planner events easier to manage, and lets you
+download app updates from inside DIMI.
+
+- Planner events can now be added only for today or a future date.
+- If a full-screen reminder finishes ringing without an action, DIMI snoozes it
+  for five minutes and updates the linked Planner event time.
+- Tap the remaining reminder notification to open Planner at that event.
+- Download updates inside DIMI with progress shown on screen; Android then asks
+  you to confirm installation.
+- Continue sharing daily plans, streaks, activity and Planner images with Circle.
+
+Thanks for using DIMI!
+
+---
+
+# DIMI 2.0.0 — Circle and a better way to share your plan
 
 Make progress together with Circle, plus a clearer way to share your plans.
 
