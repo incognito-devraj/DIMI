@@ -1,3 +1,17 @@
+DIMI 2.0.2 - Find people in Circle by username
+
+WHAT'S NEW
+Edit your Circle username from your Circle Profile. Usernames are unique, lowercase, and 4 to 24 characters long. Search now matches usernames only and starts after you enter at least four characters. DIMI checks username availability before saving when online; changes remain local-first and sync when connectivity returns. The normal Profile page now keeps edits as drafts until you tap Save Changes, then saves them to the local database first and syncs them to Supabase when online.
+
+UPDATE IN DIMI
+From DIMI 2.0.1, open Settings > Updates, tap Check Again, then Download update. DIMI downloads the APK in the app, shows download progress, and opens Android's installation confirmation. Chrome and GitHub are not used for the download.
+
+FIRST INSTALL OR OLDER VERSIONS
+For a new installation, or an installed version older than 2.0.1, download DIMI.apk from this release page and install it once. Earlier versions do not include the in-app APK downloader. After installing 2.0.2, future releases can be downloaded in DIMI.
+
+Thanks for using DIMI!
+
+---
 DIMI 2.0.1 — Smoother reminders and in-app updates
 
 WHAT'S NEW
