@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,7 +7,6 @@ import 'package:go_router/go_router.dart';
 
 import '../../data/database.dart';
 import '../../providers/profile_providers.dart';
-import '../../providers/task_providers.dart';
 import '../../routing/app_router.dart';
 import '../../services/persistent_image_cache.dart';
 import '../../theme/app_theme.dart';
@@ -18,33 +19,22 @@ class ProfileScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profileAsync = ref.watch(profileProvider);
-
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
         child: profileAsync.when(
-          data: (profile) {
-            // Show the normal profile body whenever a profile row exists,
-            // regardless of whether the user is online or offline.
-            // If no profile row exists yet, show a simple empty-state
-            // (no sync/sign-in card — that option lives in Settings).
-            return profile == null
-                ? const _EmptyProfileState()
-                : _ProfileBody(profile: profile);
-          },
+          data: (profile) => profile == null
+              ? const _EmptyProfileState()
+              : _ProfileBody(key: ValueKey(profile.id), profile: profile),
           loading: () => const Center(
             child: CircularProgressIndicator(color: AppColors.accent),
           ),
-          error: (e, _) => Center(child: Text('Error: $e')),
+          error: (error, _) => Center(child: Text('Error: $error')),
         ),
       ),
     );
   }
 }
-
-// ── Empty profile state — shown when no profile row exists yet ────────────────
-//
-// Does NOT show any sign-in / sync content.  Google sign-in lives in Settings.
 
 class _EmptyProfileState extends StatelessWidget {
   const _EmptyProfileState();
@@ -52,7 +42,7 @@ class _EmptyProfileState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
+      physics: const ClampingScrollPhysics(),
       slivers: [
         SliverToBoxAdapter(
           child: DimiHero(
@@ -69,50 +59,13 @@ class _EmptyProfileState extends StatelessWidget {
             ),
           ),
         ),
-        SliverFillRemaining(
+        const SliverFillRemaining(
           hasScrollBody: false,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.screenHorizontal,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(
-                    color: AppColors.accent.withAlpha(25),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.person_outline_rounded,
-                    size: 36,
-                    color: AppColors.accent,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'No profile yet',
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Your profile will appear here once it is set up.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontSize: 13,
-                    color: AppColors.textSecondary,
-                    height: 1.5,
-                  ),
-                ),
-              ],
+          child: Center(
+            child: Text(
+              'Your profile will appear here once it is set up.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppColors.textSecondary),
             ),
           ),
         ),
@@ -121,68 +74,193 @@ class _EmptyProfileState extends StatelessWidget {
   }
 }
 
-// ── Main profile body ─────────────────────────────────────────────────────────
-
-class _ProfileBody extends ConsumerWidget {
-  const _ProfileBody({required this.profile});
+class _ProfileBody extends ConsumerStatefulWidget {
+  const _ProfileBody({super.key, required this.profile});
 
   final ProfileTableData profile;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final allTasksAsync = ref.watch(allTasksProvider);
-    final allTasks = allTasksAsync.valueOrNull ?? [];
+  ConsumerState<_ProfileBody> createState() => _ProfileBodyState();
+}
 
-    final goalsInProgress = allTasks.where((task) => !task.isCompleted).length;
+class _ProfileBodyState extends ConsumerState<_ProfileBody> {
+  static const _educationPrefix = '__dimi_education_v1__|';
 
-    // Calculate completed dates.
-    final completedByDate = <DateTime>{};
+  late final Map<String, String> _values;
+  late String _educationType;
+  late String _academicLevel;
+  final Set<String> _dirty = {};
+  Timer? _saveTimer;
+  bool _saving = false;
+  int _draftRevision = 0;
+  String? _saveMessage;
 
-    for (final task in allTasks) {
-      if (task.isCompleted) {
-        completedByDate.add(
-          DateTime(task.dueDate.year, task.dueDate.month, task.dueDate.day),
-        );
+  @override
+  void initState() {
+    super.initState();
+    _values = _profileValues(widget.profile);
+    final education = _decodeEducation(widget.profile.semester);
+    _educationType = education.$1;
+    _academicLevel = education.$2;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ProfileBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.profile.id != widget.profile.id) return;
+    final fresh = _profileValues(widget.profile);
+    for (final entry in fresh.entries) {
+      if (!_dirty.contains(entry.key)) _values[entry.key] = entry.value;
+    }
+    if (!_dirty.contains('education')) {
+      final education = _decodeEducation(widget.profile.semester);
+      _educationType = education.$1;
+      _academicLevel = education.$2;
+    }
+  }
+
+  Map<String, String> _profileValues(ProfileTableData profile) => {
+    'name': profile.name,
+    'phone': profile.phone,
+    'role': profile.role,
+    'college': profile.college,
+  };
+
+  (String, String) _decodeEducation(String saved) {
+    if (saved.startsWith(_educationPrefix)) {
+      final value = saved.substring(_educationPrefix.length);
+      final separator = value.indexOf('|');
+      if (separator >= 0) {
+        final type = value.substring(0, separator);
+        if (const {'School', 'College', 'University', 'Other'}.contains(type)) {
+          return (type, value.substring(separator + 1));
+        }
       }
     }
 
-    // Calculate current streak.
-    int dayStreak = 0;
-    var checkDate = DateTime.now();
-
-    while (completedByDate.contains(
-      DateTime(checkDate.year, checkDate.month, checkDate.day),
-    )) {
-      dayStreak++;
-      checkDate = checkDate.subtract(const Duration(days: 1));
+    final legacy = saved.trim();
+    final classMatch = RegExp(
+      r'^(?:class|grade)\s*(.*)$',
+      caseSensitive: false,
+    ).firstMatch(legacy);
+    if (classMatch != null) {
+      final grade = classMatch.group(1)?.trim() ?? '';
+      return ('School', grade.isEmpty ? '' : 'Grade $grade');
     }
+    return ('College', legacy);
+  }
 
-    // Calculate active days.
-    final activeDays = <DateTime>{};
+  String _encodeEducation() =>
+      '$_educationPrefix$_educationType|$_academicLevel';
 
-    for (final task in allTasks) {
-      activeDays.add(
-        DateTime(task.dueDate.year, task.dueDate.month, task.dueDate.day),
-      );
+  void _changeText(String field, String value) {
+    setState(() {
+      _values[field] = value;
+      _dirty.add(field);
+      _draftRevision++;
+      _saveMessage = null;
+    });
+    _scheduleSave();
+  }
+
+  void _changeEducationType(String value) {
+    setState(() {
+      _educationType = value;
+      _academicLevel = '';
+      _dirty.add('education');
+      _draftRevision++;
+      _saveMessage = null;
+    });
+    _saveDraft();
+  }
+
+  void _changeAcademicLevel(String value) {
+    setState(() {
+      _academicLevel = value;
+      _dirty.add('education');
+      _draftRevision++;
+      _saveMessage = null;
+    });
+    _saveDraft();
+  }
+
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 650), _saveDraft);
+  }
+
+  Future<void> _saveDraft() async {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    if (_saving || _dirty.isEmpty) return;
+    if (_values['name']!.trim().isEmpty) {
+      setState(() => _saveMessage = 'Name cannot be empty');
+      return;
     }
+    final revision = _draftRevision;
+    final profile = widget.profile;
+    setState(() {
+      _saving = true;
+      _saveMessage = 'Saving…';
+    });
+
+    try {
+      await ref
+          .read(profileDaoProvider)
+          .upsertProfile(
+            ProfileTableCompanion(
+              id: Value(profile.id),
+              name: Value(_values['name']!.trim()),
+              role: Value(_values['role']!.trim()),
+              email: Value(profile.email),
+              phone: Value(_values['phone']!.trim()),
+              college: Value(_values['college']!.trim()),
+              semester: Value(_encodeEducation()),
+              photoPath: Value(profile.photoPath),
+              points: Value(profile.points),
+            ),
+          );
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        if (revision == _draftRevision) {
+          _dirty.clear();
+          _saveMessage = 'Saved on this device';
+        } else {
+          _saveMessage = 'Saving latest changes…';
+        }
+      });
+      if (_dirty.isNotEmpty) _scheduleSave();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _saveMessage = 'Could not save — tap to retry';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _saveTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = widget.profile;
+    final displayName = _values['name']!;
+    final role = _values['role']!;
 
     return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
+      physics: const ClampingScrollPhysics(),
       slivers: [
-        // ────────────────────────────────────────────────────────────────────
-        // HERO + PROFILE CARD
-        //
-        // These MUST live inside the same Stack.
-        // This guarantees the profile card paints above the hero.
-        // ────────────────────────────────────────────────────────────────────
-
         SliverToBoxAdapter(
           child: SizedBox(
-            height: 420,
+            height: 382,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                // Hero background.
                 Positioned(
                   top: 0,
                   left: 0,
@@ -190,7 +268,7 @@ class _ProfileBody extends ConsumerWidget {
                   child: DimiHero(
                     title: 'Profile',
                     subtitle: 'Good to see you back!',
-                    height: 180,
+                    height: 300,
                     leading: DimiHeroCircleButton(
                       icon: Icons.arrow_back_ios_new_rounded,
                       onTap: () => Navigator.of(context).maybePop(),
@@ -201,67 +279,50 @@ class _ProfileBody extends ConsumerWidget {
                     ),
                   ),
                 ),
-
-                // Profile card.
-                //
-                // Positioned ABOVE the hero rather than being a separate
-                // sliver translated upward.
                 Positioned(
-                  top: 200,
+                  top: 204,
                   left: AppSpacing.screenHorizontal,
                   right: AppSpacing.screenHorizontal,
-                  child: _HeroCard(
+                  child: _IdentityCard(
                     profile: profile,
-                    dayStreak: dayStreak,
-                    activeDays: activeDays.length,
-                    goalsInProgress: goalsInProgress,
+                    name: displayName,
+                    role: role,
+                    onNameChanged: (value) => _changeText('name', value),
+                    onRoleChanged: (value) => _changeText('role', value),
+                    onCommit: _saveDraft,
                   ),
                 ),
               ],
             ),
           ),
         ),
-
-        const SliverToBoxAdapter(child: SizedBox(height: 0)),
-
-        // ── Personal Information ────────────────────────────────────────────
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.screenHorizontal,
-            ),
-            child: _EditProfileButton(profile: profile),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.screenHorizontal,
           ),
-        ),
-
-        const SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.only(top: 12, left: 20, right: 20),
-            child: Text(
-              'Keep going. You’re doing great. ♥',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: 'Inter',
-                fontSize: 11,
-                color: AppColors.textSecondary,
-              ),
+          sliver: SliverToBoxAdapter(
+            child: _YourDetailsCard(
+              profile: profile,
+              values: _values,
+              educationType: _educationType,
+              academicLevel: _academicLevel,
+              saveMessage: _saveMessage,
+              onNameChanged: (value) => _changeText('name', value),
+              onPhoneChanged: (value) => _changeText('phone', value),
+              onRoleChanged: (value) => _changeText('role', value),
+              onInstitutionChanged: (value) => _changeText('college', value),
+              onEducationTypeChanged: _changeEducationType,
+              onAcademicLevelChanged: _changeAcademicLevel,
+              onRetry: _saveDraft,
             ),
           ),
         ),
-
-        const SliverToBoxAdapter(child: SizedBox(height: 4)),
-
-        // ── Go Premium ──────────────────────────────────────────────────────
-        // ── Sync Status ─────────────────────────────────────────────────────
-        // ── Remaining actions ───────────────────────────────────────────────
-
-        // DIMI footer — pinned to the bottom of the visible screen
         SliverFillRemaining(
           hasScrollBody: false,
           child: Align(
             alignment: Alignment.bottomCenter,
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 28),
+              padding: const EdgeInsets.only(top: 28, bottom: 28),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: const [
@@ -306,149 +367,556 @@ class _ProfileBody extends ConsumerWidget {
   }
 }
 
-// ── Profile card ──────────────────────────────────────────────────────────────
-
-class _EditProfileButton extends StatelessWidget {
-  const _EditProfileButton({required this.profile});
+class _IdentityCard extends StatelessWidget {
+  const _IdentityCard({
+    required this.profile,
+    required this.name,
+    required this.role,
+    required this.onNameChanged,
+    required this.onRoleChanged,
+    required this.onCommit,
+  });
 
   final ProfileTableData profile;
+  final String name;
+  final String role;
+  final ValueChanged<String> onNameChanged;
+  final ValueChanged<String> onRoleChanged;
+  final VoidCallback onCommit;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: 52,
-      child: ElevatedButton.icon(
-        onPressed: () => showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: Colors.transparent,
-          builder: (_) => _EditProfileSheet(profile: profile),
-        ),
-        icon: const Icon(Icons.edit_outlined, size: 19),
-        label: const Text('Edit profile'),
+    return _ProfileCard(
+      padding: const EdgeInsets.all(18),
+      child: Row(
+        children: [
+          _ProfileAvatar(profile: profile, size: 96),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _InlineEditor(
+                  value: name,
+                  hint: 'Your name',
+                  style: const TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                  onChanged: onNameChanged,
+                  onEditingComplete: onCommit,
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.background,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.divider),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.school_outlined,
+                        size: 18,
+                        color: AppColors.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _InlineEditor(
+                          value: role,
+                          hint: 'Occupation / role',
+                          style: const TextStyle(
+                            fontFamily: 'Inter',
+                            fontSize: 12,
+                            color: AppColors.textPrimary,
+                          ),
+                          onChanged: onRoleChanged,
+                          onEditingComplete: onCommit,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _HeroCard extends ConsumerStatefulWidget {
-  const _HeroCard({
+class _YourDetailsCard extends StatelessWidget {
+  const _YourDetailsCard({
     required this.profile,
-    required this.dayStreak,
-    required this.activeDays,
-    required this.goalsInProgress,
+    required this.values,
+    required this.educationType,
+    required this.academicLevel,
+    required this.saveMessage,
+    required this.onNameChanged,
+    required this.onPhoneChanged,
+    required this.onRoleChanged,
+    required this.onInstitutionChanged,
+    required this.onEducationTypeChanged,
+    required this.onAcademicLevelChanged,
+    required this.onRetry,
   });
 
   final ProfileTableData profile;
-  final int dayStreak;
-  final int activeDays;
-  final int goalsInProgress;
+  final Map<String, String> values;
+  final String educationType;
+  final String academicLevel;
+  final String? saveMessage;
+  final ValueChanged<String> onNameChanged;
+  final ValueChanged<String> onPhoneChanged;
+  final ValueChanged<String> onRoleChanged;
+  final ValueChanged<String> onInstitutionChanged;
+  final ValueChanged<String> onEducationTypeChanged;
+  final ValueChanged<String> onAcademicLevelChanged;
+  final VoidCallback onRetry;
 
-  @override
-  ConsumerState<_HeroCard> createState() => _HeroCardState();
-}
-
-class _HeroCardState extends ConsumerState<_HeroCard> {
   @override
   Widget build(BuildContext context) {
-    final p = widget.profile;
+    final isSchool = educationType == 'School';
+    final isOther = educationType == 'Other';
+    final institution = values['college'] ?? '';
 
+    return _ProfileCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Your Details',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 3),
+          const Text(
+            'Keep your profile up to date',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontSize: 12,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 14),
+          _DetailRow(
+            icon: Icons.person_outline_rounded,
+            label: 'Name',
+            child: _InlineEditor(
+              value: values['name'] ?? '',
+              hint: 'Your name',
+              onChanged: onNameChanged,
+              onEditingComplete: onRetry,
+            ),
+          ),
+          _DetailRow(
+            icon: Icons.mail_outline_rounded,
+            label: 'Google account',
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    profile.email.isEmpty ? 'Not connected' : profile.email,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'Inter',
+                      fontSize: 12,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+                const Icon(
+                  Icons.lock_outline_rounded,
+                  size: 17,
+                  color: AppColors.textSecondary,
+                ),
+              ],
+            ),
+          ),
+          _DetailRow(
+            icon: Icons.phone_outlined,
+            label: 'Phone',
+            child: _InlineEditor(
+              value: values['phone'] ?? '',
+              hint: '+91 XXXXX XXXXX',
+              keyboardType: TextInputType.phone,
+              onChanged: onPhoneChanged,
+              onEditingComplete: onRetry,
+            ),
+          ),
+          _DetailRow(
+            icon: Icons.school_outlined,
+            label: 'Occupation / Role',
+            child: _InlineEditor(
+              value: values['role'] ?? '',
+              hint: 'Student, Engineer…',
+              onChanged: onRoleChanged,
+              onEditingComplete: onRetry,
+            ),
+          ),
+          _DetailRow(
+            icon: Icons.menu_book_outlined,
+            label: 'Education',
+            child: _DropdownValue<String>(
+              value: educationType,
+              values: const ['School', 'College', 'University', 'Other'],
+              onChanged: onEducationTypeChanged,
+            ),
+          ),
+          _DetailRow(
+            icon: Icons.apartment_rounded,
+            label: 'Institution name',
+            child: _InlineEditor(
+              value: institution,
+              hint: isSchool ? 'Your school name' : 'Your institution name',
+              maxLines: 2,
+              onChanged: onInstitutionChanged,
+              onEditingComplete: onRetry,
+            ),
+          ),
+          _DetailRow(
+            icon: Icons.layers_outlined,
+            label: isSchool
+                ? 'Grade'
+                : isOther
+                ? 'Academic level'
+                : 'Semester',
+            child: isOther
+                ? _InlineEditor(
+                    value: academicLevel,
+                    hint: 'Academic level',
+                    onChanged: onAcademicLevelChanged,
+                    onEditingComplete: onRetry,
+                  )
+                : _DropdownValue<String>(
+                    value: academicLevel,
+                    values: isSchool
+                        ? List.generate(12, (index) => 'Grade ${index + 1}')
+                        : List.generate(12, (index) => 'Semester ${index + 1}'),
+                    onChanged: onAcademicLevelChanged,
+                    emptyLabel: 'Select',
+                  ),
+          ),
+          if (saveMessage != null) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: InkWell(
+                onTap: saveMessage!.startsWith('Could not') ? onRetry : null,
+                child: Text(
+                  saveMessage!,
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 10,
+                    color: saveMessage!.startsWith('Could not')
+                        ? AppColors.danger
+                        : AppColors.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({
+    required this.icon,
+    required this.label,
+    required this.child,
+  });
+
+  final IconData icon;
+  final String label;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 56),
+      margin: const EdgeInsets.only(bottom: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface.withAlpha(235),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.divider.withAlpha(180)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: AppColors.textPrimary),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 105,
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: 'Inter',
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                color: AppColors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+}
+
+class _DropdownValue<T> extends StatelessWidget {
+  const _DropdownValue({
+    required this.value,
+    required this.values,
+    required this.onChanged,
+    this.emptyLabel,
+  });
+
+  final T value;
+  final List<T> values;
+  final ValueChanged<T> onChanged;
+  final String? emptyLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = values.contains(value) ? value : null;
+    return Container(
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: AppColors.accentSoft.withAlpha(150),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: selected,
+          isExpanded: true,
+          hint: Text(
+            emptyLabel ?? 'Select',
+            style: const TextStyle(color: AppColors.textSecondary),
+          ),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+          style: const TextStyle(
+            fontFamily: 'Inter',
+            fontSize: 12,
+            color: AppColors.textPrimary,
+          ),
+          items: values
+              .map(
+                (item) =>
+                    DropdownMenuItem<T>(value: item, child: Text('$item')),
+              )
+              .toList(),
+          onChanged: (next) {
+            if (next != null) onChanged(next);
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineEditor extends StatefulWidget {
+  const _InlineEditor({
+    required this.value,
+    required this.onChanged,
+    this.hint = '',
+    this.style,
+    this.keyboardType,
+    this.maxLines = 1,
+    this.onEditingComplete,
+  });
+
+  final String value;
+  final ValueChanged<String> onChanged;
+  final String hint;
+  final TextStyle? style;
+  final TextInputType? keyboardType;
+  final int maxLines;
+  final VoidCallback? onEditingComplete;
+
+  @override
+  State<_InlineEditor> createState() => _InlineEditorState();
+}
+
+class _InlineEditorState extends State<_InlineEditor> {
+  late final TextEditingController _controller;
+  late final FocusNode _focusNode;
+  bool _editing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.value);
+    _focusNode = FocusNode()..addListener(_onFocusChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _InlineEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_focusNode.hasFocus && _controller.text != widget.value) {
+      _controller.value = TextEditingValue(
+        text: widget.value,
+        selection: TextSelection.collapsed(offset: widget.value.length),
+      );
+    }
+  }
+
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus && _editing && mounted) {
+      setState(() => _editing = false);
+      widget.onEditingComplete?.call();
+    }
+  }
+
+  void _startEditing() {
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _focusNode.requestFocus();
+        _controller.selection = TextSelection.collapsed(
+          offset: _controller.text.length,
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _focusNode.removeListener(_onFocusChanged);
+    _focusNode.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_editing) {
+      return TextField(
+        controller: _controller,
+        focusNode: _focusNode,
+        keyboardType: widget.keyboardType,
+        textCapitalization: widget.keyboardType == TextInputType.phone
+            ? TextCapitalization.none
+            : TextCapitalization.words,
+        maxLines: widget.maxLines,
+        style:
+            widget.style ??
+            const TextStyle(
+              fontFamily: 'Inter',
+              fontSize: 12,
+              color: AppColors.textPrimary,
+            ),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: widget.hint,
+          contentPadding: const EdgeInsets.symmetric(vertical: 5),
+          border: InputBorder.none,
+        ),
+        onChanged: widget.onChanged,
+        onSubmitted: (_) => _focusNode.unfocus(),
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            widget.value.isEmpty ? widget.hint : widget.value,
+            maxLines: widget.maxLines,
+            overflow: TextOverflow.ellipsis,
+            style:
+                (widget.style ??
+                        const TextStyle(
+                          fontFamily: 'Inter',
+                          fontSize: 12,
+                          color: AppColors.textPrimary,
+                        ))
+                    .copyWith(
+                      color: widget.value.isEmpty
+                          ? AppColors.textSecondary
+                          : widget.style?.color ?? AppColors.textPrimary,
+                    ),
+          ),
+        ),
+        InkResponse(
+          onTap: _startEditing,
+          radius: 20,
+          child: const Padding(
+            padding: EdgeInsets.all(5),
+            child: Icon(
+              Icons.edit_outlined,
+              size: 17,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ProfileCard extends StatelessWidget {
+  const _ProfileCard({required this.child, required this.padding});
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
+      padding: padding,
       decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
+        color: AppColors.surface.withAlpha(245),
+        borderRadius: BorderRadius.circular(24),
         border: Border.all(color: AppColors.divider),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x121C1C1E),
+            color: Color(0x101C1C1E),
             blurRadius: 14,
             offset: Offset(0, 5),
           ),
         ],
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 27, 12, 10),
-        child: Column(
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Avatar intentionally overlaps the profile card edge.
-                Transform.translate(
-                  offset: const Offset(0, -30),
-                  child: _ProfileAvatar(profile: p),
-                ),
-
-                const SizedBox(width: 10),
-
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 1),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          p.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'Inter',
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
-                          ),
-                        ),
-
-                        const SizedBox(height: 2),
-
-                        Text(
-                          p.role.isNotEmpty ? p.role : 'CS Engineering Student',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'Inter',
-                            fontSize: 11,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 2),
-
-            _ProgressRow(
-              dayStreak: widget.dayStreak,
-              activeDays: widget.activeDays,
-              goalsInProgress: widget.goalsInProgress,
-              achievements: p.points,
-            ),
-          ],
-        ),
-      ),
+      child: child,
     );
   }
 }
 
-// ── Avatar ────────────────────────────────────────────────────────────────────
-
 class _ProfileAvatar extends StatelessWidget {
-  const _ProfileAvatar({required this.profile});
+  const _ProfileAvatar({required this.profile, required this.size});
 
   final ProfileTableData profile;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final avatarUrl = profile.photoPath;
     final hasAvatar = avatarUrl != null && avatarUrl.startsWith('http');
     return Container(
-      width: 84,
-      height: 84,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         border: Border.all(color: AppColors.surface, width: 3),
@@ -466,30 +934,18 @@ class _ProfileAvatar extends StatelessWidget {
                 url: avatarUrl,
                 refreshInBackground: true,
                 fit: BoxFit.cover,
-                fallback: _fallback(profile),
+                fallback: _fallback(),
               )
-            : Container(
-                color: AppColors.accent,
-                alignment: Alignment.center,
-                child: Text(
-                  profile.name.isNotEmpty ? profile.name[0].toUpperCase() : 'S',
-                  style: const TextStyle(
-                    fontFamily: 'Inter',
-                    fontSize: 32,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.surface,
-                  ),
-                ),
-              ),
+            : _fallback(),
       ),
     );
   }
 
-  Widget _fallback(ProfileTableData profile) => Container(
+  Widget _fallback() => Container(
     color: AppColors.accent,
     alignment: Alignment.center,
     child: Text(
-      profile.name.isNotEmpty ? profile.name[0].toUpperCase() : 'S',
+      profile.name.isNotEmpty ? profile.name[0].toUpperCase() : 'D',
       style: const TextStyle(
         fontFamily: 'Inter',
         fontSize: 32,
@@ -498,503 +954,4 @@ class _ProfileAvatar extends StatelessWidget {
       ),
     ),
   );
-}
-
-// ── Personal information ──────────────────────────────────────────────────────
-
-// ── Progress ──────────────────────────────────────────────────────────────────
-
-class _ProgressRow extends StatelessWidget {
-  const _ProgressRow({
-    required this.dayStreak,
-    required this.activeDays,
-    required this.goalsInProgress,
-    required this.achievements,
-  });
-
-  final int dayStreak;
-  final int activeDays;
-  final int goalsInProgress;
-  final int achievements;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.divider),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        child: Row(
-          children: [
-            Expanded(
-              child: _ProgressStat(
-                icon: Icons.local_fire_department_rounded,
-                iconColor: const Color(0xFFFF6B35),
-                value: '$dayStreak',
-                label: 'Day Streak',
-              ),
-            ),
-
-            Container(width: 1, height: 31, color: AppColors.divider),
-
-            Expanded(
-              child: _ProgressStat(
-                icon: Icons.bar_chart_rounded,
-                iconColor: const Color(0xFF9B59B6),
-                value: '$activeDays',
-                label: 'Days Active',
-              ),
-            ),
-
-            Container(width: 1, height: 31, color: AppColors.divider),
-
-            Expanded(
-              child: _ProgressStat(
-                icon: Icons.track_changes_rounded,
-                iconColor: AppColors.success,
-                value: '$goalsInProgress',
-                label: 'Goals in\nProgress',
-              ),
-            ),
-
-            Container(width: 1, height: 31, color: AppColors.divider),
-
-            Expanded(
-              child: _ProgressStat(
-                icon: Icons.star_rounded,
-                iconColor: AppColors.accent,
-                value: '$achievements',
-                label: 'Achievements',
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ProgressStat extends StatelessWidget {
-  const _ProgressStat({
-    required this.icon,
-    required this.iconColor,
-    required this.value,
-    required this.label,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final String value;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Icon(icon, size: 19, color: iconColor),
-
-        const SizedBox(height: 2),
-
-        Text(
-          value,
-          style: const TextStyle(
-            fontFamily: 'Inter',
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-            color: AppColors.textPrimary,
-            height: 1,
-          ),
-        ),
-
-        const SizedBox(height: 3),
-
-        Text(
-          label,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          style: const TextStyle(
-            fontFamily: 'Inter',
-            fontSize: 8.5,
-            color: AppColors.textSecondary,
-            height: 1.1,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// ── Go Premium ────────────────────────────────────────────────────────────────
-
-// ── Sync ──────────────────────────────────────────────────────────────────────
-
-// ── Action card ───────────────────────────────────────────────────────────────
-
-// ── Compact menu card ─────────────────────────────────────────────────────────
-
-// ── Logout button ─────────────────────────────────────────────────────────────
-
-// ── Edit profile sheet ────────────────────────────────────────────────────────
-
-class _EditProfileSheet extends ConsumerStatefulWidget {
-  const _EditProfileSheet({required this.profile});
-
-  final ProfileTableData profile;
-
-  @override
-  ConsumerState<_EditProfileSheet> createState() => _EditProfileSheetState();
-}
-
-class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
-  final _formKey = GlobalKey<FormState>();
-
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _roleCtrl;
-  late final TextEditingController _emailCtrl;
-  late final TextEditingController _phoneCtrl;
-  late final TextEditingController _collegeCtrl;
-  late final TextEditingController _semesterCtrl;
-  String _educationType = 'College';
-
-  bool _saving = false;
-
-  @override
-  void initState() {
-    super.initState();
-
-    final p = widget.profile;
-
-    _nameCtrl = TextEditingController(text: p.name);
-
-    _roleCtrl = TextEditingController(text: p.role);
-
-    _emailCtrl = TextEditingController(text: p.email);
-
-    _phoneCtrl = TextEditingController(text: p.phone);
-
-    _collegeCtrl = TextEditingController(text: p.college);
-    _semesterCtrl = TextEditingController(text: p.semester);
-    _educationType = p.semester.trim().toLowerCase().startsWith('class')
-        ? 'School'
-        : 'College';
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _roleCtrl.dispose();
-    _emailCtrl.dispose();
-    _phoneCtrl.dispose();
-    _collegeCtrl.dispose();
-    _semesterCtrl.dispose();
-
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) {
-      return;
-    }
-
-    setState(() {
-      _saving = true;
-    });
-
-    await ref
-        .read(profileDaoProvider)
-        .upsertProfile(
-          ProfileTableCompanion(
-            id: Value(widget.profile.id),
-            name: Value(_nameCtrl.text.trim()),
-            role: Value(_roleCtrl.text.trim()),
-            email: Value(_emailCtrl.text.trim()),
-            phone: Value(_phoneCtrl.text.trim()),
-            college: Value(_collegeCtrl.text.trim()),
-            semester: Value(_semesterCtrl.text.trim()),
-            quote: const Value(null),
-            photoPath: Value(
-              widget.profile.photoPath?.startsWith('http') == true
-                  ? widget.profile.photoPath
-                  : null,
-            ),
-            points: Value(widget.profile.points),
-          ),
-        );
-
-    if (mounted) {
-      Navigator.of(context).pop();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-
-    return Container(
-      margin: const EdgeInsets.only(top: 60),
-      padding: EdgeInsets.only(bottom: bottomInset),
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: 12),
-
-          Container(
-            width: 38,
-            height: 4,
-            decoration: BoxDecoration(
-              color: AppColors.divider,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-
-          const SizedBox(height: 18),
-
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.screenHorizontal,
-            ),
-            child: Row(
-              children: [
-                Text(
-                  'Edit Profile',
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
-
-                const Spacer(),
-
-                GestureDetector(
-                  onTap: () {
-                    Navigator.of(context).pop();
-                  },
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: const BoxDecoration(
-                      color: AppColors.accentSoft,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.close_rounded,
-                      size: 16,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 20),
-
-          Flexible(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.screenHorizontal,
-              ),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _Field(
-                      'Name',
-                      _nameCtrl,
-                      hint: 'Your full name',
-                      caps: TextCapitalization.words,
-                      validator: (v) => (v == null || v.trim().isEmpty)
-                          ? 'Name is required'
-                          : null,
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    _Field(
-                      'Google account',
-                      _emailCtrl,
-                      hint: 'your@email.com',
-                      keyboard: TextInputType.emailAddress,
-                      readOnly: true,
-                      suffixIcon: const Icon(Icons.lock_outline, size: 17),
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    _Field(
-                      'Phone',
-                      _phoneCtrl,
-                      hint: '+91 XXXXX XXXXX',
-                      keyboard: TextInputType.phone,
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    _Field(
-                      'Occupation / role',
-                      _roleCtrl,
-                      hint: 'e.g. Student, Engineer, Nurse',
-                      caps: TextCapitalization.words,
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    DropdownButtonFormField<String>(
-                      initialValue: _educationType,
-                      decoration: InputDecoration(
-                        labelText: 'Education',
-                        prefixIcon: const Icon(Icons.school_outlined, size: 20),
-                        filled: true,
-                        fillColor: AppColors.background,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(
-                            color: AppColors.divider,
-                          ),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(
-                            color: AppColors.accent,
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'College',
-                          child: Text('College'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'School',
-                          child: Text('School'),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          setState(() => _educationType = value);
-                        }
-                      },
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    _Field(
-                      _educationType == 'School'
-                          ? 'School name'
-                          : 'College name',
-                      _collegeCtrl,
-                      hint: _educationType == 'School'
-                          ? 'Your school name'
-                          : 'Your college name',
-                      caps: TextCapitalization.words,
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    _Field(
-                      _educationType == 'School' ? 'Class' : 'Semester',
-                      _semesterCtrl,
-                      hint: _educationType == 'School'
-                          ? 'e.g. Class 12'
-                          : 'e.g. Semester 5',
-                      caps: TextCapitalization.words,
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    const SizedBox(height: 28),
-
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: ElevatedButton(
-                        onPressed: _saving ? null : _save,
-                        child: _saving
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Text('Save Changes'),
-                      ),
-                    ),
-
-                    const SizedBox(height: 24),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Reusable form field ───────────────────────────────────────────────────────
-
-class _Field extends StatelessWidget {
-  const _Field(
-    this.label,
-    this.controller, {
-    this.hint = '',
-    this.keyboard = TextInputType.text,
-    this.caps = TextCapitalization.none,
-    this.readOnly = false,
-    this.suffixIcon,
-    this.validator,
-  }) : maxLines = 1;
-
-  final String label;
-  final TextEditingController controller;
-  final String hint;
-  final TextInputType keyboard;
-  final TextCapitalization caps;
-  final int maxLines;
-  final bool readOnly;
-  final Widget? suffixIcon;
-  final String? Function(String?)? validator;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontFamily: 'Inter',
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: AppColors.textSecondary,
-          ),
-        ),
-
-        const SizedBox(height: 6),
-
-        TextFormField(
-          controller: controller,
-          keyboardType: keyboard,
-          textCapitalization: caps,
-          maxLines: maxLines,
-          readOnly: readOnly,
-          validator: validator,
-          decoration: InputDecoration(hintText: hint, suffixIcon: suffixIcon),
-        ),
-      ],
-    );
-  }
 }

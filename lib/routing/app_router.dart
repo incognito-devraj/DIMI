@@ -26,6 +26,10 @@ import '../features/youtube_playlist/models/youtube_playlist.dart';
 import '../features/youtube_playlist/models/youtube_video.dart';
 import '../features/youtube_playlist/screens/playlist_details_screen.dart';
 import '../features/youtube_playlist/screens/video_details_screen.dart';
+import '../features/circle/screens/circle_screen.dart';
+import '../features/circle/screens/circle_profile_screen.dart';
+import '../features/circle/screens/circle_search_screen.dart';
+import '../features/circle/screens/circle_other_profile_screen.dart';
 
 /// Route path constants.
 abstract class AppRoutes {
@@ -35,6 +39,7 @@ abstract class AppRoutes {
   static const home = '/home';
   static const planner = '/planner';
   static const todos = '/todos';
+  static const circle = '/circle';
   static const expense = '/expense';
   static const money = expense;
   static const legacyMoney = '/money';
@@ -55,11 +60,12 @@ abstract class AppRoutes {
 int _tabIndex(String location) {
   if (location.startsWith('/home')) return 0;
   if (location.startsWith('/todos')) return 1;
-  if (location.startsWith('/planner')) return 2;
+  if (location.startsWith('/circle')) return 2;
+  if (location.startsWith('/planner')) return 3;
   if (location.startsWith('/expense') || location.startsWith('/money')) {
-    return 3;
+    return 4;
   }
-  if (location.startsWith('/reminders')) return 4;
+  if (location.startsWith('/reminders')) return 5;
   return 0;
 }
 
@@ -78,6 +84,10 @@ final GoRouter appRouter = GoRouter(
     final path = state.uri.path;
 
     if (_isSupabaseCallback(state.uri)) return AppRoutes.splash;
+
+    // Alarms must remain actionable after sign-out because their data is
+    // handled through the local reminder database.
+    if (path == AppRoutes.fullScreenReminder) return null;
 
     // Splash never redirects itself.
     if (path == AppRoutes.splash) return null;
@@ -116,10 +126,8 @@ final GoRouter appRouter = GoRouter(
       // The native launch screen already provides the handoff animation.
       // Avoid fading this route from transparent, which can reveal a white
       // platform frame before Flutter paints the splash canvas.
-      pageBuilder: (context, state) => NoTransitionPage(
-        key: state.pageKey,
-        child: const SplashScreen(),
-      ),
+      pageBuilder: (context, state) =>
+          NoTransitionPage(key: state.pageKey, child: const SplashScreen()),
     ),
 
     GoRoute(
@@ -139,6 +147,28 @@ final GoRouter appRouter = GoRouter(
         GoRoute(
           path: AppRoutes.todos,
           pageBuilder: (ctx, state) => _fade(state, const TodosScreen()),
+        ),
+        GoRoute(
+          path: AppRoutes.circle,
+          pageBuilder: (ctx, state) => _fade(state, const CircleScreen()),
+          routes: [
+            GoRoute(
+              path: 'profile',
+              pageBuilder: (ctx, state) => _slide(
+                state,
+                state.extra is Map<String, dynamic>
+                    ? CircleOtherProfileScreen(
+                        profile: state.extra! as Map<String, dynamic>,
+                      )
+                    : const CircleProfileScreen(),
+              ),
+            ),
+            GoRoute(
+              path: 'search',
+              pageBuilder: (ctx, state) =>
+                  _slide(state, const CircleSearchScreen()),
+            ),
+          ],
         ),
         GoRoute(
           path: AppRoutes.planner,
@@ -194,19 +224,16 @@ final GoRouter appRouter = GoRouter(
             ? PlaylistDetailsScreen(
                 playlist: state.extra! as YouTubePlaylist,
                 initialFilter:
-                    state.uri.queryParameters['filter'] == 'unwatched'
-                        ? 2
-                        : 0,
+                    state.uri.queryParameters['filter'] == 'unwatched' ? 2 : 0,
               )
             : (state.uri.queryParameters['playlistId'] == null
                   ? PlaylistDetailsScreen(playlist: mockYouTubePlaylist)
                   : LocalPlaylistDetailsScreen(
-                      playlistId:
-                          state.uri.queryParameters['playlistId']!,
+                      playlistId: state.uri.queryParameters['playlistId']!,
                       initialFilter:
                           state.uri.queryParameters['filter'] == 'unwatched'
-                              ? 2
-                              : 0,
+                          ? 2
+                          : 0,
                     )),
       ),
     ),
@@ -283,7 +310,8 @@ final GoRouter appRouter = GoRouter(
             startTime: query['startTime'] ?? '',
             endTime: query['endTime'] ?? '',
             durationMinutes: int.tryParse(query['durationMinutes'] ?? '') ?? 0,
-            playlistProgress: int.tryParse(query['playlistProgress'] ?? '') ?? 0,
+            playlistProgress:
+                int.tryParse(query['playlistProgress'] ?? '') ?? 0,
             videosWatched: int.tryParse(query['videosWatched'] ?? '') ?? 0,
             videosTotal: int.tryParse(query['videosTotal'] ?? '') ?? 0,
             thumbnailUrl: query['thumbnailUrl'] ?? '',

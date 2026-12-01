@@ -21,3 +21,12 @@ final todaysRemindersProvider = StreamProvider<List<Reminder>>((ref) {
 final upcomingRemindersProvider = StreamProvider<List<Reminder>>((ref) {
   return ref.watch(reminderDaoProvider).watchUpcomingReminders();
 });
+
+final plannerRemindersProvider = StreamProvider<Map<int, Reminder>>((ref) {
+  return ref.watch(reminderDaoProvider).watchPlannerReminders().map((rows) {
+    return {
+      for (final reminder in rows)
+        if (reminder.taskId != null) reminder.taskId!: reminder,
+    };
+  });
+});

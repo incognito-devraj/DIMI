@@ -1000,9 +1000,8 @@ class _RenderAdaptiveMasonry extends RenderBox
             ? partitionHeights[0]
             : partitionHeights[1];
 
-        // Prefer To-Dos at the top-left and Planner at the top-right only
-        // after balance has been considered. Since source order is retained
-        // within each column, these assignments make them the top cards.
+        // Keep To-Dos at the top-left and Planner at the top-right. Balance
+        // card heights only after honoring the requested top-row placement.
         var preference = 0.0;
         if ((mask & 1) == 0) preference++;
         if ((mask & (1 << 1)) != 0) preference++;
@@ -1017,14 +1016,14 @@ class _RenderAdaptiveMasonry extends RenderBox
         }
 
         final isBetter =
-            difference < bestDifference ||
-            (difference == bestDifference && tallest < bestTallest) ||
-            (difference == bestDifference &&
+            preference < bestPreference ||
+            (preference == bestPreference && difference < bestDifference) ||
+            (preference == bestPreference &&
+                difference == bestDifference &&
+                tallest < bestTallest) ||
+            (preference == bestPreference &&
+                difference == bestDifference &&
                 tallest == bestTallest &&
-                preference < bestPreference) ||
-            (difference == bestDifference &&
-                tallest == bestTallest &&
-                preference == bestPreference &&
                 orderPenalty < bestOrderPenalty);
         if (isBetter) {
           bestMask = mask;
@@ -2211,29 +2210,49 @@ class _FinanceCard extends StatelessWidget {
   }
 }
 
-({String time, String period}) _homePlannerTime(String? value) {
-  if (value == null || value.isEmpty) return (time: '—', period: '');
-  final parts = value.split(':');
-  final hour = parts.length == 2 ? int.tryParse(parts[0]) : null;
-  final minute = parts.length == 2 ? int.tryParse(parts[1]) : null;
-  if (hour == null || minute == null || hour < 0 || hour > 23) {
-    return (time: value, period: '');
+({DateTime? original, DateTime? updated}) _homePlannerTimes(
+  Task task,
+  Reminder? reminder,
+) {
+  final parts = task.dueTime?.split(':');
+  final hour = parts?.length == 2 ? int.tryParse(parts![0]) : null;
+  final minute = parts?.length == 2 ? int.tryParse(parts![1]) : null;
+  if (hour == null ||
+      minute == null ||
+      hour < 0 ||
+      hour > 23 ||
+      minute < 0 ||
+      minute > 59) {
+    return (original: null, updated: null);
   }
-  final period = hour >= 12 ? 'PM' : 'AM';
-  final displayHour = hour % 12 == 0 ? 12 : hour % 12;
-  return (
-    time: '$displayHour:${minute.toString().padLeft(2, '0')}',
-    period: period,
+  final original = DateTime(
+    task.dueDate.year,
+    task.dueDate.month,
+    task.dueDate.day,
+    hour,
+    minute,
   );
+  final current = reminder?.dueAt;
+  final changed =
+      current != null &&
+      (current.year != original.year ||
+          current.month != original.month ||
+          current.day != original.day ||
+          current.hour != original.hour ||
+          current.minute != original.minute);
+  return (original: original, updated: changed ? current : null);
 }
 
-class _PlannerPreviewCard extends StatelessWidget {
+class _PlannerPreviewCard extends ConsumerWidget {
   const _PlannerPreviewCard({required this.tasks, this.compact = false});
   final List<Task> tasks;
   final bool compact;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final remindersByTaskId =
+        ref.watch(plannerRemindersProvider).valueOrNull ??
+        const <int, Reminder>{};
     final sorted = [...tasks]
       ..sort((a, b) {
         if (compact && a.isCompleted != b.isCompleted) {
@@ -2281,14 +2300,15 @@ class _PlannerPreviewCard extends StatelessWidget {
             )
           else
             ...sorted.map((task) {
-              final time = _homePlannerTime(task.dueTime);
+              final times = _homePlannerTimes(task, remindersByTaskId[task.id]);
+              final currentTime = times.updated ?? times.original;
               final color = _plannerColor(task.category);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
                   children: [
                     SizedBox(
-                      width: compact ? 38 : 52,
+                      width: compact ? 44 : 56,
                       child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 3),
                         decoration: BoxDecoration(
@@ -2298,23 +2318,16 @@ class _PlannerPreviewCard extends StatelessWidget {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              time.time,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: 'Poppins',
-                                fontSize: compact ? 9 : 11,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                            if (time.period.isNotEmpty)
+                            if (currentTime != null)
+                              _HomePlannerTimeLine(
+                                time: currentTime,
+                                compact: compact,
+                              )
+                            else
                               Text(
-                                time.period,
+                                '—',
                                 style: TextStyle(
-                                  fontFamily: 'Poppins',
-                                  fontSize: compact ? 7 : 8,
+                                  fontSize: compact ? 8 : 10,
                                   color: AppColors.textSecondary,
                                 ),
                               ),
@@ -2406,6 +2419,49 @@ class _PlannerPreviewCard extends StatelessWidget {
     'personal' => AppColors.success,
     _ => AppColors.textSecondary,
   };
+}
+
+class _HomePlannerTimeLine extends StatelessWidget {
+  const _HomePlannerTimeLine({required this.time, required this.compact});
+
+  final DateTime time;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return RichText(
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.clip,
+      text: TextSpan(
+        children: [
+          TextSpan(
+            text: DateFormat('h:mm').format(time),
+            style: TextStyle(
+              fontFamily: 'Poppins',
+              fontSize: compact ? 9 : 12,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+            ),
+          ),
+          const WidgetSpan(child: SizedBox(width: 2)),
+          WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            child: Text(
+              DateFormat('a').format(time),
+              style: TextStyle(
+                fontFamily: 'Poppins',
+                fontSize: compact ? 6 : 7,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _BalanceMetric extends StatelessWidget {

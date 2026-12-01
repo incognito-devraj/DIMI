@@ -159,18 +159,65 @@ class TaskDao extends DatabaseAccessor<AppDatabase> with _$TaskDaoMixin {
   Future<void> toggleCompleted(int id, bool value) async {
     final task = await (select(tasks)..where((t) => t.id.equals(id) & t.localAccountId.equals(db.activeAccountId) & t.deletedAt.isNull())).getSingleOrNull();
     if (task == null || (task.isPlannerEntry && _isPastPlannerDate(task.dueDate))) return;
-    await (update(tasks)..where((t) => t.id.equals(id) & t.localAccountId.equals(db.activeAccountId) & t.deletedAt.isNull())).write(
+    await transaction(() async {
+      final now = DateTime.now();
+      await (update(tasks)..where((t) => t.id.equals(id) & t.localAccountId.equals(db.activeAccountId) & t.deletedAt.isNull())).write(
         TasksCompanion(
           isCompleted: Value(value),
-          completedAt: Value(value ? DateTime.now() : null),
-          updatedAt: Value(DateTime.now()),
+          completedAt: Value(value ? now : null),
+          updatedAt: Value(now),
         ),
       );
-    if (task.isPlannerEntry && value) {
-      await _disableLinkedReminders(id, DateTime.now());
+      if (task.isPlannerEntry) {
+        if (value) {
+          await _disableLinkedReminders(id, now);
+        } else {
+          await _enableLinkedReminders(id, now);
+        }
+      }
+      final row = await (select(tasks)..where((t) => t.id.equals(id))).getSingle();
+      await db.syncOutboxDao.enqueue(
+        localAccountId: db.activeAccountId,
+        entityType: OutboxEntity.task,
+        localRowId: id,
+        operation: OutboxOperation.update,
+        serverId: row.serverId,
+        baseRemoteUpdatedAt: _remoteVersion(task),
+        localMutationAt: row.updatedAt,
+        dependencyRank: OutboxDependencyRank.task,
+      );
+    });
+  }
+
+  Future<void> _enableLinkedReminders(int taskId, DateTime changedAt) async {
+    final linked = await (select(reminders)..where((r) =>
+      r.taskId.equals(taskId) &
+      r.localAccountId.equals(db.activeAccountId) &
+      r.deletedAt.isNull())).get();
+    for (final reminder in linked) {
+      final shouldEnable = reminder.dueAt.isAfter(changedAt);
+      if (reminder.isEnabled == shouldEnable) continue;
+      await (update(reminders)..where((r) =>
+        r.id.equals(reminder.id) &
+        r.localAccountId.equals(db.activeAccountId) &
+        r.deletedAt.isNull())).write(
+        RemindersCompanion(
+          isEnabled: Value(shouldEnable),
+          updatedAt: Value(changedAt),
+        ),
+      );
+      final updated = await (select(reminders)..where((r) => r.id.equals(reminder.id))).getSingle();
+      await db.syncOutboxDao.enqueue(
+        localAccountId: db.activeAccountId,
+        entityType: OutboxEntity.reminder,
+        localRowId: updated.id,
+        operation: OutboxOperation.update,
+        serverId: updated.serverId,
+        baseRemoteUpdatedAt: reminder.updatedAt,
+        localMutationAt: changedAt,
+        dependencyRank: OutboxDependencyRank.reminder,
+      );
     }
-    final row = await (select(tasks)..where((t) => t.id.equals(id))).getSingle();
-    await db.syncOutboxDao.enqueue(localAccountId: db.activeAccountId, entityType: OutboxEntity.task, localRowId: id, operation: OutboxOperation.update, serverId: row.serverId, baseRemoteUpdatedAt: _remoteVersion(task), localMutationAt: row.updatedAt, dependencyRank: OutboxDependencyRank.task);
   }
 
   /// Notification actions complete locally even when a planner date has passed.

@@ -1,20 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../data/database.dart';
 import '../../providers/task_providers.dart';
+import '../../providers/reminder_providers.dart';
+import '../../providers/profile_providers.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/empty_state.dart';
 import '../../core/motion/dimi_motion.dart';
 import '../../widgets/dimi_add_action_button.dart';
 import '../../widgets/pill_segmented_control.dart';
 import '../../widgets_modals/add_task_sheet.dart';
-import '../../utils/time_format.dart';
 import '../../widgets/dimi_activity_heatmap.dart';
 import '../../widgets/dimi_action_dialog.dart';
 import '../../services/notification_service.dart';
+import '../../services/planner_share_service.dart';
 
 const _kViews = ['Day', 'Week', 'Month'];
 
@@ -22,6 +27,21 @@ const _kViews = ['Day', 'Week', 'Month'];
 
 bool _sameDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
+
+Future<void> _setPlannerEventCompleted(
+  WidgetRef ref,
+  Task task,
+  bool completed,
+) async {
+  await ref.read(taskDaoProvider).toggleCompleted(task.id, completed);
+  final reminder = await ref.read(reminderDaoProvider).getByTaskId(task.id);
+  if (reminder == null) return;
+  if (completed || !reminder.isEnabled) {
+    await NotificationService.instance.cancelReminder(reminder.notificationId);
+  } else {
+    await NotificationService.instance.scheduleReminder(reminder);
+  }
+}
 
 DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
@@ -50,6 +70,8 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
   late int _view; // 0=Day, 1=Week, 2=Month
   bool _showAddButton = true;
 
+  static const _plannerDateKey = 'dimi_planner_selected_date_v1';
+
   @override
   void initState() {
     super.initState();
@@ -61,12 +83,46 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
     } else {
       _selected = _lastSelected ?? DateTime.now();
       _view = _lastView;
+      if (_lastSelected == null) _restorePlannerPosition();
     }
+  }
+
+  Future<void> _restorePlannerPosition() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedMillis = prefs.getInt(_plannerDateKey);
+    final savedView = prefs.getInt('${_plannerDateKey}_view');
+    if (!mounted || _lastSelected != null || savedMillis == null) return;
+    final saved = DateTime.fromMillisecondsSinceEpoch(savedMillis);
+    setState(() {
+      _selected = DateTime(saved.year, saved.month, saved.day);
+      _view = savedView != null && savedView >= 0 && savedView < _kViews.length
+          ? savedView
+          : 0;
+      _rememberPlannerPosition();
+    });
   }
 
   void _rememberPlannerPosition() {
     _lastSelected = _selected;
     _lastView = _view;
+    unawaited(_persistPlannerPosition());
+  }
+
+  Future<void> _persistPlannerPosition() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+        _plannerDateKey,
+        DateTime(
+          _selected.year,
+          _selected.month,
+          _selected.day,
+        ).millisecondsSinceEpoch,
+      );
+      await prefs.setInt('${_plannerDateKey}_view', _view);
+    } catch (_) {
+      // The current process still retains the selected planner date.
+    }
   }
 
   // ── Nav helpers ─────────────────────────────────────────────────────────
@@ -148,11 +204,148 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
     }
   }
 
+  Future<List<Task>> _tasksForShare() {
+    final dao = ref.read(taskDaoProvider);
+    if (_view == 0) return dao.watchTasksForDate(_dateOnly(_selected)).first;
+    if (_view == 1) {
+      final monday = _selected.subtract(Duration(days: _selected.weekday - 1));
+      return dao.watchTasksForWeek(_dateOnly(monday)).first;
+    }
+    final start = DateTime(_selected.year, _selected.month, 1);
+    final end = DateTime(_selected.year, _selected.month + 1, 1);
+    return dao.watchPlannerEntriesInRange(start, end).first;
+  }
+
+  Future<void> _sharePlanner() async {
+    final format = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (sheetContext) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: AppColors.divider,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Share Planner',
+                    style: TextStyle(
+                      fontFamily: 'Poppins',
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.pop(sheetContext),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            _PlannerShareOption(
+              icon: Icons.image_outlined,
+              title: 'Share as Image',
+              subtitle: 'A visual summary of every event in this view',
+              highlighted: true,
+              onTap: () => Navigator.pop(sheetContext, 'image'),
+            ),
+            const SizedBox(height: 8),
+            _PlannerShareOption(
+              icon: Icons.description_outlined,
+              title: 'Share as Text',
+              subtitle: 'A complete list with dates and times',
+              onTap: () => Navigator.pop(sheetContext, 'text'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (format == null || !mounted) return;
+    try {
+      final tasks = await _tasksForShare();
+      tasks.sort((a, b) {
+        final date = a.dueDate.compareTo(b.dueDate);
+        if (date != 0) return date;
+        return (a.dueTime ?? '99:99').compareTo(b.dueTime ?? '99:99');
+      });
+      final reminders = await ref
+          .read(reminderDaoProvider)
+          .watchPlannerReminders()
+          .first;
+      final remindersByTaskId = {
+        for (final reminder in reminders)
+          if (reminder.taskId != null) reminder.taskId!: reminder,
+      };
+      final events = tasks
+          .map(
+            (task) =>
+                PlannerShareEvent.fromTask(task, remindersByTaskId[task.id]),
+          )
+          .toList(growable: false);
+      if (format == 'image') {
+        final profile = ref.read(profileProvider).valueOrNull;
+        await PlannerShareService.shareImage(
+          dateLabel: _headerLabel(),
+          events: events,
+          profileName: profile?.name ?? 'DIMI user',
+          profileImagePath: profile?.photoPath,
+        );
+      } else {
+        final profile = ref.read(profileProvider).valueOrNull;
+        await PlannerShareService.shareText(
+          dateLabel: _headerLabel(),
+          events: events,
+          profileName: profile?.name ?? 'My',
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not share Planner: $error')),
+      );
+    }
+  }
+
   // ── Build ────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
     final showDayFab = _showAddButton && _view == 0;
+    final shareTasks = switch (_view) {
+      0 => ref.watch(tasksForDateProvider(_dateOnly(_selected))).valueOrNull,
+      1 =>
+        ref
+            .watch(
+              tasksForWeekProvider(
+                _dateOnly(
+                  _selected.subtract(Duration(days: _selected.weekday - 1)),
+                ),
+              ),
+            )
+            .valueOrNull,
+      _ =>
+        ref
+            .watch(plannerTasksForMonthProvider(_dateOnly(_selected)))
+            .valueOrNull,
+    };
+    final canSharePlanner = shareTasks?.isNotEmpty ?? false;
     return Scaffold(
       backgroundColor: AppColors.background,
       body: NotificationListener<UserScrollNotification>(
@@ -182,14 +375,29 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Planner',
-                      style: const TextStyle(
-                        fontFamily: 'Poppins',
-                        fontSize: 26,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
-                      ),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Planner',
+                            style: TextStyle(
+                              fontFamily: 'Poppins',
+                              fontSize: 26,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Share Planner',
+                          onPressed: canSharePlanner ? _sharePlanner : null,
+                          color: canSharePlanner
+                              ? AppColors.success
+                              : AppColors.textSecondary,
+                          splashRadius: 22,
+                          icon: const Icon(Icons.ios_share_rounded),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 3),
                   ],
@@ -480,7 +688,7 @@ class _ReferenceTaskRow extends ConsumerWidget {
             : () => _TaskTile(task: task)._showOptions(context, ref),
         onTap: isFuture || isPast
             ? null
-            : () => ref.read(taskDaoProvider).toggleCompleted(task.id, !done),
+            : () => _setPlannerEventCompleted(ref, task, !done),
         child: Ink(
           height: 112,
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -491,19 +699,10 @@ class _ReferenceTaskRow extends ConsumerWidget {
           child: Row(
             children: [
               SizedBox(
-                width: 56,
-                child: Text(
-                  formatTime12Hour(task.dueTime),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontFamily: 'Poppins',
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
+                width: 84,
+                child: _PlannerTimeDisplay(task: task, compact: false),
               ),
-              Container(width: 2, height: 48, color: color),
+              Container(width: 2, height: 64, color: color),
               const SizedBox(width: 12),
               SizedBox(
                 width: 50,
@@ -560,9 +759,7 @@ class _ReferenceTaskRow extends ConsumerWidget {
               GestureDetector(
                 onTap: isFuture || isPast
                     ? null
-                    : () => ref
-                          .read(taskDaoProvider)
-                          .toggleCompleted(task.id, !done),
+                    : () => _setPlannerEventCompleted(ref, task, !done),
                 child: Container(
                   width: 28,
                   height: 28,
@@ -1524,7 +1721,6 @@ class _TaskTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final dao = ref.read(taskDaoProvider);
     final done = task.isCompleted;
     final isFuture = _isFuturePlannerTask(task);
     final isPast = _isPastPlannerTask(task);
@@ -1537,7 +1733,7 @@ class _TaskTile extends ConsumerWidget {
         highlightColor: AppColors.accentSoft.withAlpha(45),
         onLongPress: isPast ? null : () => _showOptions(context, ref),
         onTap: tapToToggle && !isFuture && !isPast
-            ? () => dao.toggleCompleted(task.id, !done)
+            ? () => _setPlannerEventCompleted(ref, task, !done)
             : null,
         child: Ink(
           padding: EdgeInsets.symmetric(
@@ -1566,16 +1762,8 @@ class _TaskTile extends ConsumerWidget {
               // Time column
               if (task.dueTime != null)
                 SizedBox(
-                  width: 38,
-                  child: Text(
-                    formatTime12Hour(task.dueTime),
-                    style: const TextStyle(
-                      fontFamily: 'Poppins',
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
+                  width: 48,
+                  child: _PlannerTimeDisplay(task: task, compact: true),
                 ),
               if (task.dueTime != null)
                 Container(
@@ -1620,7 +1808,7 @@ class _TaskTile extends ConsumerWidget {
                     ? null
                     : tapToToggle
                     ? null
-                    : () => dao.toggleCompleted(task.id, !done),
+                    : () => _setPlannerEventCompleted(ref, task, !done),
                 child: AnimatedContainer(
                   duration: DimiMotion.fast,
                   curve: DimiMotion.curve,
@@ -1721,7 +1909,165 @@ class _TaskTile extends ConsumerWidget {
         break;
     }
   }
+}
 
+class _PlannerShareOption extends StatelessWidget {
+  const _PlannerShareOption({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.highlighted = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: highlighted ? AppColors.accentSoft : AppColors.surface,
+    borderRadius: BorderRadius.circular(16),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 13),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: const BoxDecoration(
+                color: AppColors.surface,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: AppColors.accent),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontFamily: 'Poppins',
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      fontFamily: 'Poppins',
+                      fontSize: 10,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _PlannerTimeDisplay extends ConsumerWidget {
+  const _PlannerTimeDisplay({required this.task, required this.compact});
+  final Task task;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final reminder = ref.watch(plannerRemindersProvider).valueOrNull?[task.id];
+    final originalTime = task.dueTime;
+    final originalDate = task.dueDate;
+    DateTime? original;
+    if (originalTime != null) {
+      final parts = originalTime.split(':');
+      if (parts.length == 2) {
+        final hour = int.tryParse(parts[0]);
+        final minute = int.tryParse(parts[1]);
+        if (hour != null && minute != null) {
+          original = DateTime(
+            originalDate.year,
+            originalDate.month,
+            originalDate.day,
+            hour,
+            minute,
+          );
+        }
+      }
+    }
+    final updated = reminder?.dueAt;
+    final wasSnoozed =
+        updated != null &&
+        original != null &&
+        (updated.year != original.year ||
+            updated.month != original.month ||
+            updated.day != original.day ||
+            updated.hour != original.hour ||
+            updated.minute != original.minute);
+    final display = wasSnoozed ? updated : original;
+    if (display == null) return const SizedBox.shrink();
+    Widget timeLine(DateTime value, {required bool old}) => RichText(
+      maxLines: 1,
+      overflow: TextOverflow.clip,
+      textAlign: TextAlign.left,
+      text: TextSpan(
+        children: [
+          TextSpan(
+            text: DateFormat('h:mm').format(value),
+            style: TextStyle(
+              fontFamily: 'Poppins',
+              fontSize: compact
+                  ? 10
+                  : old
+                  ? 12
+                  : 22,
+              fontWeight: old ? FontWeight.w400 : FontWeight.w700,
+              color: old ? AppColors.textSecondary : AppColors.textPrimary,
+              decoration: old ? TextDecoration.lineThrough : null,
+            ),
+          ),
+          const WidgetSpan(child: SizedBox(width: 2)),
+          WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            child: Text(
+              DateFormat('a').format(value),
+              style: TextStyle(
+                fontFamily: 'Poppins',
+                fontSize: compact
+                    ? 6
+                    : old
+                    ? 8
+                    : 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textSecondary,
+                decoration: old ? TextDecoration.lineThrough : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (wasSnoozed) timeLine(original, old: true),
+        timeLine(display, old: false),
+      ],
+    );
+  }
 }
 
 // ─── Shared helpers ───────────────────────────────────────────────────────────

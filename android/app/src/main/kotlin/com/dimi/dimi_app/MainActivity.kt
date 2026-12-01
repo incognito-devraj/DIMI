@@ -1,8 +1,12 @@
 package com.dimi.dimi_app
 
 import android.content.Intent
+import android.content.ClipData
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.core.content.FileProvider
+import java.io.File
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
@@ -104,6 +108,57 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.dimi.dimi_app/planner_share",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "shareText" -> {
+                    val subject = call.argument<String>("subject") ?: "DIMI Planner"
+                    val text = call.argument<String>("text") ?: ""
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, subject)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    startActivity(Intent.createChooser(sendIntent, "Share Planner"))
+                    result.success(null)
+                }
+                "shareImage" -> {
+                    try {
+                        val path = call.argument<String>("path")
+                            ?: throw IllegalArgumentException("Missing Planner image path")
+                        val file = File(path).canonicalFile
+                        val cacheRoot = cacheDir.canonicalFile
+                        require(file.path.startsWith(cacheRoot.path + File.separator)) {
+                            "Planner image must be inside the app cache"
+                        }
+                        require(file.isFile) { "Planner image was not created" }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            file,
+                        )
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(
+                                Intent.EXTRA_SUBJECT,
+                                call.argument<String>("subject") ?: "DIMI Planner",
+                            )
+                            clipData = ClipData.newUri(contentResolver, "Planner image", uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(sendIntent, "Share Planner"))
+                        result.success(null)
+                    } catch (error: Exception) {
+                        result.error("planner_share_failed", error.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun configureNotificationWindow(source: Intent?) {
