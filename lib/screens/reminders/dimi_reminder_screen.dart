@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,8 @@ import '../../services/sync_service.dart';
 import '../../widgets/dimi_action_dialog.dart';
 
 enum DimiNotificationKind { reminder, planner, youtube }
+
+enum _SnoozeChoice { fiveMinutes, tenMinutes, fifteenMinutes, custom }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Screen widget
@@ -150,44 +153,39 @@ class _DimiReminderScreenState extends ConsumerState<DimiReminderScreen> {
 
   Future<void> _snooze() async {
     if (_busy) return;
-    final choice = await showDimiActionDialog<String>(
-      context,
-      title: 'Snooze reminder',
-      message: 'Choose when you want this task to remind you again.',
-      actions: const [
-        DimiDialogAction(label: 'In 5 minutes', value: 'five', primary: true),
-        DimiDialogAction(label: 'Choose a time', value: 'custom'),
-        DimiDialogAction(label: 'Cancel', value: 'cancel'),
-      ],
+    final choice = await showModalBottomSheet<_SnoozeChoice>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => const _QuickSnoozeSheet(),
     );
-    if (!mounted || choice == null || choice == 'cancel') return;
-    DateTime dueAt;
-    if (choice == 'custom') {
-      final now = DateTime.now();
-      final date = await showDatePicker(
+    if (!mounted || choice == null) return;
+
+    final duration = switch (choice) {
+      _SnoozeChoice.fiveMinutes => const Duration(minutes: 5),
+      _SnoozeChoice.tenMinutes => const Duration(minutes: 10),
+      _SnoozeChoice.fifteenMinutes => const Duration(minutes: 15),
+      _SnoozeChoice.custom => await showModalBottomSheet<Duration>(
         context: context,
-        initialDate: now,
-        firstDate: DateTime(now.year, now.month, now.day),
-        lastDate: DateTime(now.year + 5),
-      );
-      if (date == null || !mounted) return;
-      final time = await showTimePicker(
-        context: context,
-        initialTime: TimeOfDay.fromDateTime(now),
-      );
-      if (time == null || !mounted) return;
-      dueAt = DateTime(date.year, date.month, date.day, time.hour, time.minute);
-      if (!dueAt.isAfter(DateTime.now())) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Choose a future time to snooze.')),
-        );
-        return;
-      }
-      _snoozeDescription = DateFormat('MMM d, h:mm a').format(dueAt);
-    } else {
-      dueAt = DateTime.now().add(const Duration(minutes: 5));
-      _snoozeDescription = '5 minutes';
-    }
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => const _CustomSnoozeSheet(),
+      ),
+    };
+    if (!mounted || duration == null || duration <= Duration.zero) return;
+    await _snoozeFor(duration);
+  }
+
+  Future<void> _snoozeFor(Duration duration) async {
+    final dueAt = DateTime.now().add(duration);
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60);
+    _snoozeDescription = [
+      if (hours > 0) '$hours ${hours == 1 ? 'hour' : 'hours'}',
+      if (minutes > 0) '$minutes ${minutes == 1 ? 'minute' : 'minutes'}',
+    ].join(' ');
     setState(() => _busy = true);
     try {
       // Cancel current notification immediately
@@ -1184,7 +1182,7 @@ class _PillButton extends StatelessWidget {
     child: OutlinedButton.icon(
       onPressed: onPressed,
       icon: Icon(icon, size: 15),
-      label: Text(label),
+      label: Text(label, maxLines: 1, softWrap: false),
       style: OutlinedButton.styleFrom(
         foregroundColor: destructive ? Colors.white : const Color(0xFF3A332C),
         backgroundColor: destructive
@@ -1200,6 +1198,237 @@ class _PillButton extends StatelessWidget {
           fontFamily: 'Poppins',
           fontSize: 12,
           fontWeight: FontWeight.w600,
+        ),
+      ),
+    ),
+  );
+}
+
+const _snoozeAccent = Color(0xFFF5A623);
+const _snoozeCream = Color(0xFFFAF5ED);
+const _snoozeText = Color(0xFF211D19);
+
+class _QuickSnoozeSheet extends StatelessWidget {
+  const _QuickSnoozeSheet();
+
+  @override
+  Widget build(BuildContext context) => _SnoozeSheetSurface(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'Snooze reminder',
+          style: TextStyle(
+            fontFamily: 'Poppins',
+            fontSize: 19,
+            fontWeight: FontWeight.w600,
+            color: _snoozeText,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Choose when to remind you again',
+          style: TextStyle(fontSize: 13, color: Color(0xFF817A72)),
+        ),
+        const SizedBox(height: 18),
+        _option(context, 'In 5 minutes', _SnoozeChoice.fiveMinutes),
+        _option(context, 'In 10 minutes', _SnoozeChoice.tenMinutes),
+        _option(context, 'In 15 minutes', _SnoozeChoice.fifteenMinutes),
+        _option(
+          context,
+          'Custom time',
+          _SnoozeChoice.custom,
+          icon: Icons.tune_rounded,
+          trailing: const Icon(Icons.chevron_right_rounded, color: _snoozeText),
+        ),
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(
+            'Cancel',
+            style: TextStyle(color: Color(0xFF756E66)),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _option(
+    BuildContext context,
+    String label,
+    _SnoozeChoice choice, {
+    IconData icon = Icons.access_time_rounded,
+    Widget? trailing,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Material(
+      color: _snoozeCream,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.of(context).pop(choice),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Icon(icon, size: 20, color: _snoozeAccent),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'Poppins',
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: _snoozeText,
+                  ),
+                ),
+              ),
+              ?trailing,
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _CustomSnoozeSheet extends StatefulWidget {
+  const _CustomSnoozeSheet();
+
+  @override
+  State<_CustomSnoozeSheet> createState() => _CustomSnoozeSheetState();
+}
+
+class _CustomSnoozeSheetState extends State<_CustomSnoozeSheet> {
+  Duration _duration = const Duration(minutes: 5);
+
+  @override
+  Widget build(BuildContext context) => _SnoozeSheetSurface(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'Snooze reminder',
+          style: TextStyle(
+            fontFamily: 'Poppins',
+            fontSize: 19,
+            fontWeight: FontWeight.w600,
+            color: _snoozeText,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Choose a duration',
+          style: TextStyle(fontSize: 13, color: Color(0xFF817A72)),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          height: 190,
+          decoration: BoxDecoration(
+            color: _snoozeCream,
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: CupertinoTheme(
+            data: const CupertinoThemeData(primaryColor: _snoozeAccent),
+            child: CupertinoTimerPicker(
+              mode: CupertinoTimerPickerMode.hm,
+              initialTimerDuration: _duration,
+              minuteInterval: 1,
+              selectionOverlayBuilder:
+                  (context, {required selectedIndex, required columnCount}) =>
+                      const CupertinoPickerDefaultSelectionOverlay(
+                        background: Color(0x40F5A623),
+                      ),
+              onTimerDurationChanged: (duration) =>
+                  setState(() => _duration = duration),
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            Expanded(
+              child: _sheetButton(
+                label: 'Cancel',
+                onPressed: () => Navigator.of(context).pop(),
+                primary: false,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _sheetButton(
+                label: 'Snooze',
+                onPressed: _duration > Duration.zero
+                    ? () => Navigator.of(context).pop(_duration)
+                    : null,
+                primary: true,
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  Widget _sheetButton({
+    required String label,
+    required VoidCallback? onPressed,
+    required bool primary,
+  }) => SizedBox(
+    height: 48,
+    child: FilledButton(
+      onPressed: onPressed,
+      style: FilledButton.styleFrom(
+        backgroundColor: primary ? _snoozeAccent : _snoozeCream,
+        foregroundColor: _snoozeText,
+        disabledBackgroundColor: _snoozeAccent.withValues(alpha: .4),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        elevation: 0,
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+    ),
+  );
+}
+
+class _SnoozeSheetSurface extends StatelessWidget {
+  const _SnoozeSheetSurface({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    decoration: const BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    ),
+    child: SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: const Color(0xFFD9D0C4),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            const SizedBox(height: 18),
+            child,
+          ],
         ),
       ),
     ),
@@ -1222,7 +1451,7 @@ class _ActionRow extends StatelessWidget {
       Expanded(
         child: _PillButton(
           icon: Icons.access_time_rounded,
-          label: 'Snooze options',
+          label: 'Snooze',
           onPressed: busy ? null : onSnooze,
         ),
       ),

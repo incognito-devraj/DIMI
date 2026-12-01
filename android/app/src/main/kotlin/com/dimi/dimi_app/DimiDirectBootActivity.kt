@@ -117,6 +117,7 @@ class DimiDirectBootActivity : Activity() {
             intent.getIntExtra("notificationId", 0),
             intent.getStringExtra("title") ?: "DIMI reminder",
             intent.getStringExtra("body") ?: "You have a reminder.",
+            intent.getStringExtra("payload") ?: "",
         )
         finishAndRemoveTask()
     }
@@ -130,6 +131,7 @@ class DimiDirectBootActivity : Activity() {
             intent.getIntExtra("notificationId", 0),
             intent.getStringExtra("title") ?: "DIMI reminder",
             intent.getStringExtra("body") ?: "You have a reminder.",
+            intent.getStringExtra("payload") ?: "",
         )
         finishAndRemoveTask()
     }

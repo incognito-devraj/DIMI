@@ -36,9 +36,12 @@ class DimiReminderActivity : FlutterActivity() {
     private var completedRings = 0
     private var shadeFallbackShown = false
     private var notificationActionHandled = false
+    private var reminderMethodChannel: MethodChannel? = null
+    private var reminderPayload: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val actionIntent = intent.getStringExtra("actionId") != null
+        reminderPayload = intent.getStringExtra("payload")
 
         // ── 1. Transparent background before engine starts ────────────────
         // This is the single most effective way to prevent the white flash:
@@ -151,15 +154,64 @@ class DimiReminderActivity : FlutterActivity() {
             alarmRingingFinished && !shadeFallbackShown && notificationId != 0) {
             shadeFallbackShown = true
             DimiNotificationHelper.cancelRetry(this, notificationId)
-            DimiNotificationHelper.showShadeFallback(this, notificationId, title, body)
-            window.decorView.postDelayed({ finishAndRemoveTask() }, 250L)
+            val payload = reminderPayload
+            val type = intent.getStringExtra("type") ?: "reminder"
+            val keepAlarmScheduled = {
+                if (!payload.isNullOrBlank()) {
+                    DimiNotificationHelper.scheduleFallbackRetry(
+                        this,
+                        notificationId,
+                        payload,
+                        title,
+                        body,
+                        type,
+                        intent.getIntExtra("retryCount", 0),
+                    )
+                }
+            }
+            val showFallback = {
+                DimiNotificationHelper.showShadeFallback(
+                    this,
+                    notificationId,
+                    title,
+                    body,
+                    payload.orEmpty(),
+                )
+                window.decorView.postDelayed({ finishAndRemoveTask() }, 250L)
+            }
+            if (!payload.isNullOrBlank()) {
+                reminderMethodChannel?.invokeMethod(
+                    "autoSnoozeAfterRinging",
+                    mapOf("notificationId" to notificationId, "payload" to payload),
+                    object : MethodChannel.Result {
+                        override fun success(result: Any?) {
+                            if (result != true) keepAlarmScheduled()
+                            showFallback()
+                        }
+                        override fun error(code: String, message: String?, details: Any?) {
+                            keepAlarmScheduled()
+                            showFallback()
+                        }
+                        override fun notImplemented() {
+                            keepAlarmScheduled()
+                            showFallback()
+                        }
+                    },
+                ) ?: run {
+                    keepAlarmScheduled()
+                    showFallback()
+                }
+            } else {
+                keepAlarmScheduled()
+                showFallback()
+            }
         }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, reminderChannel)
-            .setMethodCallHandler { call, result ->
+        reminderMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, reminderChannel).also { channel ->
+            channel.setMethodCallHandler { call, result ->
                 if (call.method == "finishAfterAction") {
                     result.success(null)
                     finishAndRemoveTask()
@@ -181,6 +233,7 @@ class DimiReminderActivity : FlutterActivity() {
                     intent.removeExtra("payload")
                 }
             }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, alarmChannel)
             .setMethodCallHandler { call, result ->
                 val id = call.argument<Int>("notifId") ?: 0
@@ -215,6 +268,7 @@ class DimiReminderActivity : FlutterActivity() {
         // cannot be interpreted using the previous notification's actionId
         // (for example, replaying an old Mark Done action).
         setIntent(intent)
+        reminderPayload = intent.getStringExtra("payload")
         if (intent.getStringExtra("actionId") != null) {
             // An action can arrive while the alarm activity is already open.
             // Stop any existing alarm audio before forwarding the action.

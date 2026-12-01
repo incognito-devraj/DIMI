@@ -180,6 +180,8 @@ object DimiNotificationHelper {
                 putExtra("notificationId", notifId)
                 putExtra("title", title)
                 putExtra("body", body)
+                putExtra("type", type)
+                putExtra("retryCount", retryCount)
                 if (actionId != null) putExtra("actionId", actionId)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                          Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -268,6 +270,20 @@ object DimiNotificationHelper {
             System.currentTimeMillis() + 5 * 60 * 1000L, pi)
     }
 
+    /** Keep the alarm recoverable if the full-screen Flutter engine cannot
+     * persist its automatic snooze before the fallback notification appears. */
+    fun scheduleFallbackRetry(
+        context: Context,
+        notifId: Int,
+        payload: String,
+        title: String,
+        body: String,
+        type: String,
+        retryCount: Int,
+    ) {
+        scheduleRetry(context, notifId, payload, title, body, type, retryCount)
+    }
+
     /** Cancel a specific notification (mirrors flutter_local_notifications cancel). */
     fun cancel(context: Context, notifId: Int) {
         NotificationManagerCompat.from(context).cancel(notifId)
@@ -275,8 +291,28 @@ object DimiNotificationHelper {
     }
 
     /** Leaves a single audible, ordinary shade notification after the alarm UI ends. */
-    fun showShadeFallback(context: Context, notifId: Int, title: String, body: String) {
+    fun showShadeFallback(
+        context: Context,
+        notifId: Int,
+        title: String,
+        body: String,
+        payload: String,
+    ) {
         ensureChannels(context)
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            action = "DIMI_FALLBACK_NOTIFICATION_TAP"
+            data = Uri.parse("dimi-fallback://${context.packageName}/$notifId")
+            putExtra("payload", payload)
+            putExtra("notificationId", notifId)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val tapPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId + 900000000,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL_FALLBACK)
             .setSmallIcon(R.drawable.dimi_small_status_icon)
             .setContentTitle(title)
@@ -286,6 +322,7 @@ object DimiNotificationHelper {
             .setAutoCancel(true)
             .setOngoing(false)
             .setTimeoutAfter(5 * 60 * 1000L)
+            .setContentIntent(tapPendingIntent)
             .build()
         NotificationManagerCompat.from(context).notify(notifId, notification)
     }

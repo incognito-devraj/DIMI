@@ -145,6 +145,37 @@ class NotificationService {
   Future<void> _init() async {
     tz.initializeTimeZones();
 
+    // The native full-screen alarm asks the foreground Flutter engine to
+    // persist its automatic five-minute snooze before showing the shade
+    // fallback. This keeps Drift and the native alarm schedule in agreement.
+    DimiAlarmService.reminderIntentChannel.setMethodCallHandler((call) async {
+      if (call.method != 'autoSnoozeAfterRinging') {
+        throw MissingPluginException('Unknown reminder intent method');
+      }
+      final args = call.arguments;
+      if (args is! Map) return false;
+      final id = args['notificationId'];
+      final payload = args['payload'];
+      if (id is! int || payload is! String || payload.isEmpty) return false;
+      return _autoSnoozeAfterRinging(id, payload);
+    });
+
+    // Fallback notifications use MainActivity directly, avoiding the
+    // full-screen alarm route. Handle both cold launches and taps while DIMI
+    // is already running.
+    DimiAlarmService.fallbackNotificationChannel.setMethodCallHandler((
+      call,
+    ) async {
+      if (call.method == 'fallbackTap') {
+        final args = call.arguments;
+        if (args is Map && args['payload'] is String) {
+          await _handleFallbackTap(args['payload'] as String);
+        }
+        return true;
+      }
+      throw MissingPluginException('Unknown fallback notification method');
+    });
+
     // Use the new DIMI notification icon for the small status-bar icon.
     // The small icon MUST be a monochrome/white alpha-only drawable on
     // Android 5+ — notification.png should be prepared as such.
@@ -168,6 +199,20 @@ class NotificationService {
     }
 
     _ready = true;
+
+    try {
+      final pending = await DimiAlarmService.fallbackNotificationChannel
+          .invokeMethod<Map<dynamic, dynamic>>('takePendingTap');
+      final payload = pending?['payload'];
+      if (payload is String && payload.isNotEmpty) {
+        await _handleFallbackTap(payload);
+      }
+    } on PlatformException {
+      // DimiReminderActivity has its own engine and does not expose this
+      // MainActivity-only channel.
+    } on MissingPluginException {
+      // Notification actions in non-Android builds do not provide the channel.
+    }
 
     // Apply actions taken on the native Direct Boot screen now that Android
     // has unlocked credential-protected app data and Drift is available.
@@ -583,6 +628,53 @@ class NotificationService {
     }
   }
 
+  Future<bool> _autoSnoozeAfterRinging(
+    int notificationId,
+    String payload,
+  ) async {
+    if (_db == null) return false;
+    try {
+      final data = jsonDecode(payload) as Map<String, dynamic>;
+      final accountId = data[_Key.accountId] as int?;
+      if (accountId != null && accountId > 0) {
+        _db!.setActiveAccountId(accountId);
+      }
+      final changed = await _snoozeReminder(
+        notificationId,
+        data,
+        snoozeUntil: DateTime.now().add(const Duration(minutes: 5)),
+        notificationAlreadyCanceled: true,
+        waitForSchedule: true,
+      );
+      if (changed) onLocalActionCommitted?.call();
+      return changed;
+    } catch (error, stackTrace) {
+      if (kDebugMode) {
+        debugPrint(
+          '[NotificationService] automatic snooze failed: $error\n$stackTrace',
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _handleFallbackTap(String payload) async {
+    try {
+      final data = jsonDecode(payload) as Map<String, dynamic>;
+      final accountId = data[_Key.accountId] as int?;
+      if (accountId != null && accountId > 0) {
+        _db?.setActiveAccountId(accountId);
+      }
+      await _navigateForBodyTap(data[_Key.type] as String?, data);
+    } catch (error, stackTrace) {
+      if (kDebugMode) {
+        debugPrint(
+          '[NotificationService] fallback notification tap failed: $error\n$stackTrace',
+        );
+      }
+    }
+  }
+
   Future<void> showTestNotification() async {
     if (!_ready) return;
     await _plugin.show(
@@ -979,11 +1071,17 @@ class NotificationService {
     Map<String, dynamic> data, {
     DateTime? snoozeUntil,
     bool notificationAlreadyCanceled = false,
+    bool waitForSchedule = false,
   }) async {
     if (_db == null) return false;
     try {
       final reminderId = data[_Key.reminderId] as int?;
       final taskId = data[_Key.taskId] as int?;
+      final type = data[_Key.type] as String?;
+      final plannerTask =
+          taskId != null && type == DimiNotificationType.planner.name
+          ? await _db!.taskDao.getById(taskId)
+          : null;
       // Planner notifications must resolve through task_id so snooze edits
       // the reminder belonging to the exact Planner event.
       final reminder = taskId != null
@@ -1005,19 +1103,48 @@ class NotificationService {
       // notification that fired; changing the reminder row would move the
       // daily time (and every future occurrence) by five minutes.
       if (_isDailyPlaylistReminder(reminder)) {
-        unawaited(
-          _scheduleSnoozedReminder(reminder, notificationId, dueAt, data),
+        final scheduleFuture = _scheduleSnoozedReminder(
+          reminder,
+          notificationId,
+          dueAt,
+          data,
         );
+        if (waitForSchedule) {
+          await scheduleFuture;
+        } else {
+          unawaited(scheduleFuture);
+        }
         return true;
       }
 
-      final changed = await _db!.reminderDao.updateReminder(
-        RemindersCompanion(
-          id: Value(reminder.id),
-          dueAt: Value(dueAt),
-          isEnabled: const Value(true),
-        ),
-      );
+      final changed = await _db!.transaction(() async {
+        final reminderChanged = await _db!.reminderDao.updateReminder(
+          RemindersCompanion(
+            id: Value(reminder.id),
+            dueAt: Value(dueAt),
+            isEnabled: const Value(true),
+          ),
+        );
+        if (!reminderChanged) return false;
+
+        // Planner rows render their own due date/time, so updating only the
+        // linked reminder leaves the visible event at its old time.
+        if (plannerTask != null) {
+          final taskChanged = await _db!.taskDao.updateTask(
+            TasksCompanion(
+              id: Value(plannerTask.id),
+              dueDate: Value(DateTime(dueAt.year, dueAt.month, dueAt.day)),
+              dueTime: Value(
+                '${dueAt.hour.toString().padLeft(2, '0')}:${dueAt.minute.toString().padLeft(2, '0')}',
+              ),
+            ),
+          );
+          if (!taskChanged) {
+            throw StateError('Could not update the Planner event time.');
+          }
+        }
+        return true;
+      });
       if (!changed) return false;
       // Drift is the first commit. UI refresh must not depend on scheduling.
       onLocalActionCommitted?.call();
@@ -1029,19 +1156,20 @@ class NotificationService {
       // The local Drift stream is already notifying Planner and Reminders.
       // Keep Android scheduling off the interaction path so confirmation is
       // immediate even when the platform alarm bridge is slow.
-      unawaited(
-        _scheduleSnoozedReminder(
-          updated,
-          notificationId,
-          dueAt,
-          data,
-        ).catchError((error, stack) async {
-          if (kDebugMode) {
-            debugPrint(
-              '[NotificationService] snooze schedule failed: $error\\n$stack',
-            );
-          }
-          try {
+      final scheduleFuture = _scheduleSnoozedReminder(
+        updated,
+        notificationId,
+        dueAt,
+        data,
+      );
+      Future<void> rollbackSchedule(Object error, StackTrace stack) async {
+        if (kDebugMode) {
+          debugPrint(
+            '[NotificationService] snooze schedule failed: $error\n$stack',
+          );
+        }
+        try {
+          await _db!.transaction(() async {
             await _db!.reminderDao.updateReminder(
               RemindersCompanion(
                 id: Value(reminder.id),
@@ -1049,17 +1177,37 @@ class NotificationService {
                 isEnabled: Value(reminder.isEnabled),
               ),
             );
-            onLocalActionCommitted?.call();
-            await scheduleReminder(reminder);
-          } catch (rollbackError, rollbackStack) {
-            if (kDebugMode) {
-              debugPrint(
-                '[NotificationService] snooze rollback failed: $rollbackError\\n$rollbackStack',
+            if (plannerTask != null) {
+              await _db!.taskDao.updateTask(
+                TasksCompanion(
+                  id: Value(plannerTask.id),
+                  dueDate: Value(plannerTask.dueDate),
+                  dueTime: Value(plannerTask.dueTime),
+                ),
               );
             }
+          });
+          onLocalActionCommitted?.call();
+          await scheduleReminder(reminder);
+        } catch (rollbackError, rollbackStack) {
+          if (kDebugMode) {
+            debugPrint(
+              '[NotificationService] snooze rollback failed: $rollbackError\n$rollbackStack',
+            );
           }
-        }),
-      );
+        }
+      }
+
+      if (waitForSchedule) {
+        try {
+          await scheduleFuture;
+        } catch (error, stack) {
+          await rollbackSchedule(error, stack);
+          return false;
+        }
+      } else {
+        unawaited(scheduleFuture.catchError(rollbackSchedule));
+      }
       return true;
     } catch (e, st) {
       if (kDebugMode) {

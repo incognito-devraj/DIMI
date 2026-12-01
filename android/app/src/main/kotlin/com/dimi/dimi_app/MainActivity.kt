@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.ClipData
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import java.io.File
@@ -13,6 +15,9 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val alarmChannel  = "com.dimi.dimi_app/alarm_scheduler"
+    private val updateInstallerChannel = "com.dimi.dimi_app/update_installer"
+    private val fallbackNotificationChannel = "com.dimi.dimi_app/fallback_notification"
+    private var fallbackTapChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Ensure notification channels exist before anything else
@@ -39,12 +44,81 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        setIntent(intent)
         configureNotificationWindow(intent)
         super.onNewIntent(intent)
+        if (intent.action == FALLBACK_NOTIFICATION_TAP_ACTION) {
+            fallbackTapChannel?.invokeMethod("fallbackTap", fallbackTapArguments(intent))
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        fallbackTapChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            fallbackNotificationChannel,
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method != "takePendingTap") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (intent.action == FALLBACK_NOTIFICATION_TAP_ACTION) {
+                    result.success(fallbackTapArguments(intent))
+                    intent.action = null
+                    intent.removeExtra("payload")
+                    intent.removeExtra("notificationId")
+                } else {
+                    result.success(null)
+                }
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, updateInstallerChannel)
+            .setMethodCallHandler { call, result ->
+                if (call.method != "installApk") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !packageManager.canRequestPackageInstalls()
+                    ) {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName"),
+                            ),
+                        )
+                        result.success("permission_required")
+                        return@setMethodCallHandler
+                    }
+                    val path = call.argument<String>("path")
+                        ?: throw IllegalArgumentException("Missing downloaded APK path")
+                    val file = File(path).canonicalFile
+                    val updateRoot = File(cacheDir, "updates").canonicalFile
+                    require(file.path.startsWith(updateRoot.path + File.separator)) {
+                        "APK must be inside DIMI's update cache"
+                    }
+                    require(file.isFile && file.extension.equals("apk", ignoreCase = true)) {
+                        "Downloaded APK is unavailable"
+                    }
+                    val apkUri = FileProvider.getUriForFile(
+                        this,
+                        "$packageName.fileprovider",
+                        file,
+                    )
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(installIntent)
+                    result.success("opened")
+                } catch (error: Exception) {
+                    result.error("apk_install_failed", error.message, null)
+                }
+            }
 
         // ── Alarm scheduler ───────────────────────────────────────────────
         // Flutter calls this to schedule / cancel full-screen notifications
@@ -181,7 +255,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun fallbackTapArguments(source: Intent) = mapOf(
+        "payload" to source.getStringExtra("payload"),
+        "notificationId" to source.getIntExtra("notificationId", 0),
+    )
+
     private companion object {
         const val NOTIFICATION_SELECT_ACTION = "SELECT_NOTIFICATION"
+        const val FALLBACK_NOTIFICATION_TAP_ACTION = "DIMI_FALLBACK_NOTIFICATION_TAP"
     }
 }

@@ -14,6 +14,9 @@ class DimiAlarmService {
   static const reminderIntentChannel = MethodChannel(
     'com.dimi.dimi_app/reminder_intent',
   );
+  static const fallbackNotificationChannel = MethodChannel(
+    'com.dimi.dimi_app/fallback_notification',
+  );
 
   /// Schedule a full-screen notification at [triggerAt].
   ///
