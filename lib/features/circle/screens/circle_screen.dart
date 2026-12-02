@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../data/database.dart';
 import '../../../theme/app_theme.dart';
@@ -100,6 +101,10 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
   _FeedState _feedState = _FeedLoading();
   Future<void>? _loadOperation;
   Timer? _refreshTimer;
+  Timer? _requestRefreshTimer;
+  Timer? _notificationDebounce;
+  RealtimeChannel? _requestRealtimeChannel;
+  String? _requestRealtimeUid;
   Timer? _searchDebounce;
   final _inlineSearchController = TextEditingController();
   final _inlineSearchFocus = FocusNode();
@@ -125,11 +130,28 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
     _refreshTimer = Timer.periodic(const Duration(minutes: 2), (_) {
       if (mounted) _loadFeed(silent: true);
     });
+    _requestRefreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (!mounted) return;
+      _bindRequestRealtime();
+      ref.invalidate(circleRequestsProvider(false));
+      ref.invalidate(circleRequestsProvider(true));
+      ref.invalidate(circleUnreadCountProvider);
+      _loadFeed(silent: true);
+      unawaited(_repo.notifications());
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bindRequestRealtime());
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _requestRefreshTimer?.cancel();
+    _notificationDebounce?.cancel();
+    final oldChannel = _requestRealtimeChannel;
+    _requestRealtimeChannel = null;
+    if (oldChannel != null) {
+      unawaited(_repo.client?.removeChannel(oldChannel).then<void>((_) {}));
+    }
     _searchDebounce?.cancel();
     _inlineSearchController.dispose();
     _inlineSearchFocus.dispose();
@@ -348,13 +370,82 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
   }
 
   void _openRequestsSheet() {
+    unawaited(
+      _repo.markAllNotificationsRead().whenComplete(() {
+        if (mounted) ref.invalidate(circleUnreadCountProvider);
+      }),
+    );
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) =>
-          _FriendRequestsSheet(repo: _repo, onAccepted: _clearAndReload),
+          _CircleRequestsSheet(repo: _repo, onAccepted: _clearAndReload),
     );
+  }
+
+  void _bindRequestRealtime() {
+    final repo = _repo;
+    final api = repo.client;
+    final uid = repo.userId;
+    if (api == null || uid == null || uid == _requestRealtimeUid) return;
+    final oldChannel = _requestRealtimeChannel;
+    if (oldChannel != null) {
+      unawaited(api.removeChannel(oldChannel).then<void>((_) {}));
+    }
+    _requestRealtimeUid = uid;
+    void changed(PostgresChangePayload _) {
+      if (!mounted || repo.userId != uid) return;
+      ref.invalidate(circleRequestsProvider(false));
+      ref.invalidate(circleRequestsProvider(true));
+      ref.invalidate(circleUnreadCountProvider);
+      _loadFeed(silent: true);
+    }
+
+    void notificationAdded(PostgresChangePayload payload) {
+      changed(payload);
+      _notificationDebounce?.cancel();
+      _notificationDebounce = Timer(const Duration(milliseconds: 350), () {
+        if (mounted && repo.userId == uid) unawaited(repo.notifications());
+      });
+    }
+
+    _requestRealtimeChannel = api
+        .channel('circle-requests-$uid')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'circle_friend_requests',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'receiver_id',
+            value: uid,
+          ),
+          callback: changed,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'circle_friend_requests',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'sender_id',
+            value: uid,
+          ),
+          callback: changed,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'circle_notifications',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'recipient_id',
+            value: uid,
+          ),
+          callback: notificationAdded,
+        )
+        .subscribe();
   }
 
   // â”€â”€ Build â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -374,6 +465,8 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
         _inlineSearchController.clear();
         _inlineSearchFocus.unfocus();
         _clearAndReload();
+        _requestRealtimeUid = null;
+        _bindRequestRealtime();
         setState(() {
           _searchExpanded = false;
           _inlineSearching = false;
@@ -393,6 +486,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
 
     final homeProfilePhoto = ref.watch(profileProvider).valueOrNull?.photoPath;
     final pendingRequests = ref.watch(circleRequestsProvider(false));
+    final unreadCircleNotifications = ref.watch(circleUnreadCountProvider);
     // Use the same local profile photo source as Home so the header avatar
     // remains identical when switching between the two tabs.
     final avatarUrl =
@@ -414,7 +508,10 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                   onProfileTap: _openProfileSheet,
                   onRequestsTap: _openRequestsSheet,
                   onSearchTap: _toggleInlineSearch,
-                  requestCount: pendingRequests.valueOrNull?.length ?? 0,
+                  requestCount: unreadCircleNotifications.valueOrNull ?? 0,
+                  requestDotFallback:
+                      unreadCircleNotifications.valueOrNull == null &&
+                      (pendingRequests.valueOrNull?.isNotEmpty ?? false),
                   searchExpanded: _searchExpanded,
                   searchController: _inlineSearchController,
                   searchFocusNode: _inlineSearchFocus,
@@ -586,6 +683,7 @@ class _CircleHeader extends StatelessWidget {
     required this.onRequestsTap,
     required this.onSearchTap,
     required this.requestCount,
+    required this.requestDotFallback,
     required this.searchExpanded,
     required this.searchController,
     required this.searchFocusNode,
@@ -597,6 +695,7 @@ class _CircleHeader extends StatelessWidget {
   final VoidCallback onRequestsTap;
   final VoidCallback onSearchTap;
   final int requestCount;
+  final bool requestDotFallback;
   final bool searchExpanded;
   final TextEditingController searchController;
   final FocusNode searchFocusNode;
@@ -678,7 +777,7 @@ class _CircleHeader extends StatelessWidget {
             ),
           ],
           // Find friends â€” removed from header (now in feed as search bar)
-          // Friend requests
+          // Circle requests
           if (!searchExpanded)
             IconButton(
               tooltip: 'Search Circle',
@@ -690,16 +789,59 @@ class _CircleHeader extends StatelessWidget {
               ),
             ),
           IconButton(
-            tooltip: 'Friend requests',
+            tooltip: 'Circle requests',
             onPressed: onRequestsTap,
-            icon: Badge(
-              isLabelVisible: requestCount > 0,
-              label: Text('$requestCount'),
-              child: const Icon(
-                Icons.person_add_alt_1_rounded,
-                color: AppColors.textPrimary,
-                size: 22,
-              ),
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                const Icon(
+                  Icons.person_add_alt_1_rounded,
+                  color: AppColors.textPrimary,
+                  size: 22,
+                ),
+                if (requestCount > 0)
+                  Positioned(
+                    right: -9,
+                    top: -8,
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minWidth: 18,
+                        minHeight: 18,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(
+                        color: AppColors.danger,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        requestCount > 99 ? '99+' : '$requestCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  )
+                else if (requestDotFallback)
+                  Positioned(
+                    right: -4,
+                    top: -4,
+                    child: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: AppColors.success,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: AppColors.background,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
           // Profile
@@ -1982,33 +2124,104 @@ class _FriendProfileSheetState extends State<_FriendProfileSheet> {
 
 // â”€â”€ Friend Requests Sheet â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-class _FriendRequestsSheet extends ConsumerStatefulWidget {
-  const _FriendRequestsSheet({required this.repo, required this.onAccepted});
+class _CircleRequestsSheet extends ConsumerStatefulWidget {
+  const _CircleRequestsSheet({required this.repo, required this.onAccepted});
   final CircleRepository repo;
   final VoidCallback onAccepted;
 
   @override
-  ConsumerState<_FriendRequestsSheet> createState() =>
-      _FriendRequestsSheetState();
+  ConsumerState<_CircleRequestsSheet> createState() =>
+      _CircleRequestsSheetState();
 }
 
-class _FriendRequestsSheetState extends ConsumerState<_FriendRequestsSheet> {
+class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
   List<Map<String, dynamic>> _received = const [];
   List<Map<String, dynamic>> _sent = const [];
   bool _loading = true;
   String? _error;
+  bool _refreshing = false;
+  bool _reloadQueued = false;
+  int _selectedTab = 0;
+  final Set<String> _actionsInProgress = {};
+  Timer? _refreshTimer;
+  Timer? _reloadDebounce;
+  RealtimeChannel? _channel;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _bindRealtime();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 20), (_) => _load());
+  }
+
+  void _bindRealtime() {
+    final api = widget.repo.client;
+    final uid = widget.repo.userId;
+    if (api == null || uid == null) return;
+    void changed(PostgresChangePayload _) {
+      if (!mounted || widget.repo.userId != uid) return;
+      if (_refreshing) {
+        _reloadQueued = true;
+        return;
+      }
+      _reloadDebounce?.cancel();
+      _reloadDebounce = Timer(const Duration(milliseconds: 250), _load);
+    }
+
+    _channel = api
+        .channel('circle-request-sheet-$uid')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'circle_friend_requests',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'receiver_id',
+            value: uid,
+          ),
+          callback: changed,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'circle_friend_requests',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'sender_id',
+            value: uid,
+          ),
+          callback: changed,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'circle_notifications',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'recipient_id',
+            value: uid,
+          ),
+          callback: changed,
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    _reloadDebounce?.cancel();
+    final channel = _channel;
+    if (channel != null) {
+      unawaited(widget.repo.client?.removeChannel(channel).then<void>((_) {}));
+    }
+    super.dispose();
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if (_refreshing || !mounted) return;
+    _refreshing = true;
+    if (_received.isEmpty && _sent.isEmpty) setState(() => _loading = true);
     try {
       final results = await Future.wait([
         widget.repo.requests(sent: false),
@@ -2019,6 +2232,7 @@ class _FriendRequestsSheetState extends ConsumerState<_FriendRequestsSheet> {
         _received = results[0];
         _sent = results[1];
         _loading = false;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
@@ -2026,13 +2240,102 @@ class _FriendRequestsSheetState extends ConsumerState<_FriendRequestsSheet> {
         _error = e.toString();
         _loading = false;
       });
+    } finally {
+      _refreshing = false;
+      if (_reloadQueued && mounted) {
+        _reloadQueued = false;
+        scheduleMicrotask(_load);
+      }
     }
   }
 
   Future<void> _decide(String id, bool accept) async {
-    await widget.repo.decideRequest(id, accept: accept);
-    if (accept) widget.onAccepted();
-    await _load();
+    if (!_actionsInProgress.add(id)) return;
+    setState(() {});
+    try {
+      await widget.repo.decideRequest(id, accept: accept);
+      if (accept) widget.onAccepted();
+      await _load();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update Circle request: $error')),
+        );
+      }
+    } finally {
+      _actionsInProgress.remove(id);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Widget _requestRow(Map<String, dynamic> request, {required bool received}) {
+    final id = request['id'] as String;
+    final name =
+        request['display_name'] as String? ??
+        request['username'] as String? ??
+        'DIMI member';
+    final username = request['username'] as String? ?? '';
+    final status = request['status']?.toString() ?? 'pending';
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+      leading: _Avatar(url: request['avatar_url'] as String?, radius: 22),
+      title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text(
+        '@$username',
+        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+      ),
+      trailing: received
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FilledButton.icon(
+                  onPressed: _actionsInProgress.contains(id)
+                      ? null
+                      : () => _decide(id, true),
+                  icon: const Icon(Icons.check_rounded, size: 17),
+                  label: const Text('Accept'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.success,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                OutlinedButton.icon(
+                  onPressed: _actionsInProgress.contains(id)
+                      ? null
+                      : () => _decide(id, false),
+                  icon: const Icon(Icons.close_rounded, size: 17),
+                  label: const Text('Decline'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.danger,
+                    side: BorderSide(
+                      color: AppColors.danger.withValues(alpha: .4),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              ],
+            )
+          : Text(
+              switch (status) {
+                'accepted' => 'Accepted',
+                'rejected' => 'Declined',
+                _ => 'Pending',
+              },
+              style: TextStyle(
+                fontSize: 12,
+                color: status == 'accepted'
+                    ? AppColors.success
+                    : status == 'rejected'
+                    ? AppColors.danger
+                    : AppColors.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+    );
   }
 
   @override
@@ -2067,12 +2370,30 @@ class _FriendRequestsSheetState extends ConsumerState<_FriendRequestsSheet> {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'Friend Requests',
+                  'Circle Requests',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
                   ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Container(
+                height: 46,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: AppColors.accentSoft,
+                  borderRadius: BorderRadius.circular(26),
+                ),
+                child: Row(
+                  children: [
+                    _requestTab('Received', _received.length, 0),
+                    _requestTab('Sent', _sent.length, 1),
+                  ],
                 ),
               ),
             ),
@@ -2092,155 +2413,62 @@ class _FriendRequestsSheetState extends ConsumerState<_FriendRequestsSheet> {
                         style: const TextStyle(color: AppColors.danger),
                       ),
                     )
-                  : (_received.isEmpty && _sent.isEmpty)
-                  ? const Center(
-                      child: Text(
-                        'No pending requests',
-                        style: TextStyle(
-                          color: AppColors.textSecondary,
-                          fontSize: 14,
-                        ),
-                      ),
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 4,
-                      ),
-                      children: [
-                        if (_received.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.fromLTRB(8, 4, 8, 4),
-                            child: Text(
-                              'Received',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                          for (final r in _received)
-                            ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                              leading: _Avatar(
-                                url: r['avatar_url'] as String?,
-                                radius: 20,
-                              ),
-                              title: Text(
-                                r['display_name'] as String? ??
-                                    r['username'] as String? ??
-                                    '',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '@${r['username'] ?? ''}',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textSecondary,
-                                ),
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  GestureDetector(
-                                    onTap: () =>
-                                        _decide(r['id'] as String, true),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 7,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.accent.withValues(
-                                          alpha: .12,
-                                        ),
-                                        borderRadius: BorderRadius.circular(20),
-                                        border: Border.all(
-                                          color: AppColors.accent.withValues(
-                                            alpha: .4,
-                                          ),
-                                        ),
-                                      ),
-                                      child: const Text(
-                                        'Accept',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: AppColors.accent,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  GestureDetector(
-                                    onTap: () =>
-                                        _decide(r['id'] as String, false),
-                                    child: const Icon(
-                                      Icons.close,
-                                      size: 20,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                        ],
-                        if (_sent.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.fromLTRB(8, 8, 8, 4),
-                            child: Text(
-                              'Sent',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                          for (final r in _sent)
-                            ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                              leading: _Avatar(
-                                url: r['avatar_url'] as String?,
-                                radius: 20,
-                              ),
-                              title: Text(
-                                r['display_name'] as String? ??
-                                    r['username'] as String? ??
-                                    '',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '@${r['username'] ?? ''}',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textSecondary,
-                                ),
-                              ),
-                              trailing: const Text(
-                                'Pending',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textSecondary,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ],
-                    ),
+                  : _requestsList,
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _requestTab(String title, int count, int index) {
+    final selected = _selectedTab == index;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => _selectedTab = index),
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? AppColors.textPrimary : Colors.transparent,
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: Text(
+            '$title ($count)',
+            style: TextStyle(
+              color: selected ? Colors.white : AppColors.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget get _requestsList {
+    final received = _selectedTab == 0;
+    final rows = received ? _received : _sent;
+    return ListView(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+      children: rows.isEmpty
+          ? [
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 36),
+                  child: Text(
+                    received
+                        ? 'No received requests yet'
+                        : 'No sent requests yet',
+                    style: const TextStyle(color: AppColors.textSecondary),
+                  ),
+                ),
+              ),
+            ]
+          : [
+              for (final request in rows)
+                _requestRow(request, received: received),
+            ],
     );
   }
 }

@@ -328,7 +328,22 @@ class CircleRepository {
       final wasCancelled = localRequest?.data['status'] == 'cancelled';
       final remoteRequestId = result?.toString() ?? '';
       if (remoteRequestId.isEmpty) {
-        throw const CircleException('The friend request was not confirmed.');
+        throw const CircleException('The Circle request was not confirmed.');
+      }
+      var remoteStatus = 'pending';
+      try {
+        final sentRequests = await _rpcList('circle_list_requests', {
+          'sent': true,
+        });
+        remoteStatus =
+            sentRequests
+                .where((row) => row['id']?.toString() == remoteRequestId)
+                .map((row) => row['status']?.toString())
+                .firstWhere((status) => status != null, orElse: () => null) ??
+            'pending';
+      } catch (_) {
+        // The durable request RPC succeeded. Keep its optimistic state and let
+        // the next refresh reconcile Accepted/Pending from the server.
       }
       await _execute(
         'DELETE FROM circle_requests WHERE local_account_id=? AND request_id=?',
@@ -341,7 +356,7 @@ class CircleRepository {
           Variable.withString(remoteRequestId),
           Variable.withString(payload['target'] as String),
           Variable.withString('sent'),
-          Variable.withString(wasCancelled ? 'cancelled' : 'pending'),
+          Variable.withString(wasCancelled ? 'cancelled' : remoteStatus),
           now,
         ],
       );
@@ -1222,7 +1237,7 @@ class CircleRepository {
         }
       }
       await _execute(
-        "DELETE FROM circle_requests WHERE local_account_id=? AND direction=? AND status='pending' AND request_id NOT IN (${keepIds.isEmpty ? "''" : List.filled(keepIds.length, '?').join(',')})",
+        "DELETE FROM circle_requests WHERE local_account_id=? AND direction=? AND status IN ('pending','accepted','rejected') AND request_id NOT IN (${keepIds.isEmpty ? "''" : List.filled(keepIds.length, '?').join(',')})",
         [
           Variable.withInt(accountId),
           Variable.withString(sent ? 'sent' : 'received'),
@@ -1235,13 +1250,13 @@ class CircleRepository {
           continue;
         }
         await _execute(
-          "INSERT OR IGNORE INTO circle_requests(local_account_id,request_id,other_user_id,direction,status,updated_at) VALUES(?,?,?,?,?,?)",
+          "INSERT OR REPLACE INTO circle_requests(local_account_id,request_id,other_user_id,direction,status,updated_at) VALUES(?,?,?,?,?,?)",
           [
             Variable.withInt(accountId),
             Variable.withString(r['id'] as String),
             Variable.withString(r['other_user_id'] as String),
             Variable.withString(sent ? 'sent' : 'received'),
-            Variable.withString('pending'),
+            Variable.withString(r['status'] as String? ?? 'pending'),
             Variable.withInt(DateTime.now().millisecondsSinceEpoch),
           ],
         );
@@ -1249,9 +1264,10 @@ class CircleRepository {
       }
       return (await db
               .customSelect(
-                "SELECT r.request_id AS id,r.other_user_id,p.username,p.display_name,p.avatar_url FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND r.status='pending' ORDER BY r.updated_at DESC",
+                "SELECT r.request_id AS id,r.other_user_id,p.username,p.display_name,p.avatar_url,r.status FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND (r.status='pending' OR (?='sent' AND r.status IN ('accepted','rejected'))) ORDER BY r.updated_at DESC",
                 variables: [
                   Variable.withInt(accountId),
+                  Variable.withString(sent ? 'sent' : 'received'),
                   Variable.withString(sent ? 'sent' : 'received'),
                 ],
               )
@@ -1266,9 +1282,10 @@ class CircleRepository {
       if (!await _isBoundContext(accountId, uid)) return const [];
       return (await db
               .customSelect(
-                'SELECT r.request_id AS id,r.other_user_id AS user_id,p.username,p.display_name,p.avatar_url FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND r.status=\'pending\'',
+                'SELECT r.request_id AS id,r.other_user_id AS user_id,p.username,p.display_name,p.avatar_url,r.status FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND (r.status=\'pending\' OR (?=\'sent\' AND r.status IN (\'accepted\',\'rejected\')))',
                 variables: [
                   Variable.withInt(_accountId),
+                  Variable.withString(direction),
                   Variable.withString(direction),
                 ],
               )
@@ -1660,6 +1677,43 @@ class CircleRepository {
         .toList();
   }
 
+  Future<int> unreadNotificationCount() async {
+    final accountId = _accountId;
+    final uid = userId;
+    if (uid != null && await _isBoundContext(accountId, uid)) {
+      try {
+        final count = await client?.rpc('circle_unread_notification_count');
+        if (count is num && await _isBoundContext(accountId, uid)) {
+          return count.toInt();
+        }
+      } catch (_) {
+        // Use the account-scoped local notification cache while offline.
+      }
+    }
+    final result = await db
+        .customSelect(
+          'SELECT COUNT(*) AS count FROM circle_notification_cache WHERE local_account_id=? AND is_read=0',
+          variables: [Variable.withInt(accountId)],
+        )
+        .getSingle();
+    return result.data['count'] as int? ?? 0;
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    final accountId = _accountId;
+    final uid = userId;
+    await _execute(
+      'UPDATE circle_notification_cache SET is_read=1 WHERE local_account_id=? AND is_read=0',
+      [Variable.withInt(accountId)],
+    );
+    if (uid == null || !await _isBoundContext(accountId, uid)) return;
+    try {
+      await client?.rpc('circle_mark_all_notifications_read');
+    } catch (_) {
+      // Local read state is durable; the server read state reconciles online.
+    }
+  }
+
   Future<List<Map<String, dynamic>>> notifications() async {
     final accountId = _accountId;
     final uid = userId;
@@ -1705,14 +1759,23 @@ class CircleRepository {
             ),
           ],
         );
-        final request = notice['kind'] == 'friend_request';
+        final kind = notice['kind']?.toString();
+        final title = switch (kind) {
+          'friend_request' => 'Circle request received',
+          'request_declined' => 'Circle request declined',
+          _ => 'Circle request accepted',
+        };
+        final action = switch (kind) {
+          'friend_request' => 'sent you a Circle request',
+          'request_declined' => 'declined your Circle request',
+          _ => 'accepted your Circle request',
+        };
         if (!await _isBoundContext(accountId, uid)) break;
         await NotificationService.instance.showCircleNotification(
           scope: '$accountId:$uid',
           id: id,
-          title: request ? 'Circle friend request' : 'Circle request accepted',
-          body:
-              '${notice['display_name']} ${request ? 'sent you a friend request' : 'accepted your friend request'}',
+          title: title,
+          body: '${notice['display_name']} $action',
         );
         visible.add(notice);
       }

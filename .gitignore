@@ -1,6 +1,15 @@
 # Secrets — never commit these
 .env
 .env.json
+supabase/.env
+
+# Firebase client configuration is supplied per developer/build environment.
+/android/app/google-services.json
+
+# Server-side Firebase credentials must never be committed.
+**/service-account*.json
+**/service_account*.json
+**/*firebase-adminsdk*.json
 
 # Miscellaneous
 *.class

@@ -20,6 +20,11 @@ final circleRequestsProvider =
       return repository.requests(sent: sent);
     });
 
+final circleUnreadCountProvider = FutureProvider<int>((ref) async {
+  final repository = ref.watch(circleRepositoryProvider);
+  return repository.unreadNotificationCount();
+});
+
 final circleFriendsProvider = FutureProvider<List<Map<String, dynamic>>>((
   ref,
 ) async {

@@ -7,6 +7,12 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Firebase config is optional for local/offline builds. When a project config
+// is present, enable Google Services so FCM can register this installation.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 // ─── Load signing credentials from android/key.properties ──────────────────
 // key.properties is gitignored (see android/.gitignore). Back up the file and
 // the keystore — losing them means you can never update the app.

@@ -1,5 +1,8 @@
 project_id = "miukfilerxujorkyceed"
 
+[functions.circle-push-notification]
+verify_jwt = false
+
 [api]
 enabled = true
 schemas = ["public", "graphql_public"]

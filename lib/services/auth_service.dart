@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'circle_push_service.dart';
+
 import '../config/supabase_config.dart';
 import '../data/database.dart';
 
@@ -44,7 +46,7 @@ class AuthService {
   /// It returns null for offline mode or while the local account does not
   /// match the current Supabase identity.
   Future<({int localAccountId, String authUserId, int generation})?>
-      awaitAuthenticatedContext(AppDatabase db) async {
+  awaitAuthenticatedContext(AppDatabase db) async {
     await _accountTransition;
     final user = currentUser;
     if (user == null) return null;
@@ -126,6 +128,7 @@ class AuthService {
 
   Future<void> signOut(AppDatabase db) async {
     await _accountTransition;
+    await CirclePushService.instance.unregisterCurrentUser();
     _contextGeneration++;
     await clearLocalActiveAccount(db);
     await _client.auth.signOut();

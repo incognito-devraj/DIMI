@@ -16,6 +16,7 @@ import 'providers/sync_status_provider.dart';
 import 'features/youtube_playlist/providers.dart';
 import 'routing/app_router.dart';
 import 'services/notification_service.dart';
+import 'services/circle_push_service.dart';
 import 'services/dimi_alarm_service.dart';
 import 'theme/app_theme.dart';
 import 'services/auth_service.dart';
@@ -185,6 +186,10 @@ class _DimiAppState extends ConsumerState<DimiApp> with WidgetsBindingObserver {
         _openFullScreenReminder;
     NotificationService.instance.onOpenPlanner = _openPlanner;
     NotificationService.instance.onOpenReminder = _openReminder;
+    CirclePushService.instance.onNotificationOpened = () =>
+        appRouter.go(AppRoutes.circle);
+    CirclePushService.instance.onMessageReceived = _refreshCircleRequestState;
+    unawaited(CirclePushService.instance.initialize());
     // Drain any tap that arrived while the app was launching from a killed
     // state (before these closures were assigned).
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -213,6 +218,10 @@ class _DimiAppState extends ConsumerState<DimiApp> with WidgetsBindingObserver {
             db,
             authState.session?.user,
           );
+          if (authState.session != null) {
+            await CirclePushService.instance.initialize();
+            await CirclePushService.instance.syncCurrentUser();
+          }
           await _syncAndRefresh(forceFullPull: false);
           syncSucceeded = true;
         } catch (error, stackTrace) {
@@ -243,6 +252,10 @@ class _DimiAppState extends ConsumerState<DimiApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(() async {
+        await CirclePushService.instance.initialize();
+        await CirclePushService.instance.syncCurrentUser();
+      }());
       // Notification actions may have committed through the background
       // isolate's SQLite connection while the app was paused. Re-read the
       // local Drift rows before starting any remote sync so Planner reflects
@@ -316,6 +329,14 @@ class _DimiAppState extends ConsumerState<DimiApp> with WidgetsBindingObserver {
     ref.invalidate(profileProvider);
     ref.invalidate(allNotesProvider);
     ref.invalidate(youtubePlaylistsProvider);
+  }
+
+  void _refreshCircleRequestState() {
+    if (!mounted) return;
+    ref.invalidate(circleRequestsProvider(false));
+    ref.invalidate(circleRequestsProvider(true));
+    ref.invalidate(circleUnreadCountProvider);
+    unawaited(ref.read(circleRepositoryProvider).notifications());
   }
 
   Future<void> _openPlaylistUnwatched(int playlistId) async {

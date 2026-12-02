@@ -26,6 +26,12 @@
         android:icon="@drawable/dimi_app_logo"
         android:roundIcon="@drawable/dimi_app_logo">
 
+        <!-- FCM's FID-based registration is opt-in on Android. Without this
+             metadata the SDK will not emit an Installation ID from register(). -->
+        <meta-data
+            android:name="firebase_messaging_installation_id_enabled"
+            android:value="true" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
