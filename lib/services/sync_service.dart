@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -60,6 +62,16 @@ class SyncService {
     _log('start account=${context.localAccountId} user=${context.authUserId}');
     try {
       onProgress?.call(0.12);
+      final revived = await db.syncOutboxDao.requeueTransportFailures(
+        context.localAccountId,
+      );
+      if (revived > 0) {
+        _log('requeued $revived previously dead-lettered transport failures');
+      }
+      final recovered = await db.syncOutboxDao.recoverInterruptedProcessing(
+        context.localAccountId,
+      );
+      if (recovered > 0) _log('recovered $recovered interrupted sync items');
       await _push(client, context);
       onProgress?.call(0.32);
       await _pull(
@@ -124,13 +136,40 @@ class SyncService {
           );
           await db.syncOutboxDao.markRetryable(item.id, error.message);
         } catch (error) {
-          _log(
-            'permanent entity=${item.entityType} local=${item.localRowId} error=$error',
-          );
-          await db.syncOutboxDao.markPermanent(item.id, error.toString());
+          if (_isTransportFailure(error)) {
+            final attempt = item.attemptCount + 1;
+            final delay = _retryDelay(attempt);
+            _log(
+              'retry entity=${item.entityType} local=${item.localRowId} '
+              'attempt=$attempt delay=${delay.inSeconds}s transport=$error',
+            );
+            await db.syncOutboxDao.markRetryable(
+              item.id,
+              error.toString(),
+              delay: delay,
+            );
+          } else {
+            _log(
+              'permanent entity=${item.entityType} '
+              'local=${item.localRowId} error=$error',
+            );
+            await db.syncOutboxDao.markPermanent(item.id, error.toString());
+          }
         }
       }
     }
+  }
+
+  bool _isTransportFailure(Object error) =>
+      error is http.ClientException ||
+      error is SocketException ||
+      error is HandshakeException ||
+      error is HttpException ||
+      error is TimeoutException;
+
+  Duration _retryDelay(int attempt) {
+    final exponent = (attempt - 1).clamp(0, 6).toInt();
+    return Duration(seconds: min(900, 15 * (1 << exponent)));
   }
 
   Future<void> _pushOne(
@@ -158,7 +197,37 @@ class SyncService {
         local['server_id'] == null) {
       return;
     }
-    final serverId = local['server_id'] as String? ?? _uuid();
+    var serverId = local['server_id'] as String? ?? _uuid();
+    if (spec.localTable == 'local_accounts') {
+      // Account rows are unique by auth user, while old local-first installs
+      // may have generated a different server UUID before the first push.
+      // Resolve that existing identity before INSERT to avoid the user_id
+      // unique constraint failure and to repair the local server_id.
+      final accounts = await remote.pullRows(
+        spec.remoteTable,
+        context.authUserId,
+        null,
+      );
+      Map<String, dynamic>? matchingAccount;
+      for (final account in accounts) {
+        if (account['user_id'] == context.authUserId) {
+          matchingAccount = account;
+          break;
+        }
+      }
+      final existingId = matchingAccount?['id'] as String?;
+      if (existingId != null && existingId != serverId) {
+        serverId = existingId;
+        await _setLocalMetadata(
+          spec,
+          item.localRowId,
+          serverId,
+          null,
+          accountId: context.localAccountId,
+        );
+        _log('repaired account server identity local=${item.localRowId}');
+      }
+    }
     if (local['server_id'] == null) {
       await _setLocalMetadata(
         spec,

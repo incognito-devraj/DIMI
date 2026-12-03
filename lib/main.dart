@@ -49,6 +49,11 @@ Future<void> main() async {
   db.onLocalMutationSync = () async {
     try {
       await SyncService(db).syncNow();
+    } catch (error, stackTrace) {
+      // The durable outbox keeps the item for retry; retain the failure in
+      // device logs instead of silently swallowing the background error.
+      debugPrint('[DIMI sync] background sync failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
     } finally {
       // Publish Circle's local Planner aggregate whenever a local mutation is
       // synced. The summary is queued locally before its network attempt.

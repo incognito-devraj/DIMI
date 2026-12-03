@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../../config/supabase_config.dart';
 import '../../routing/app_router.dart';
 import '../../services/auth_service.dart';
+import '../../services/sync_service.dart';
 import '../../providers/database_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/dimi_hero.dart';
@@ -37,6 +38,70 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         content: Text('Coming in a future update'),
         duration: Duration(seconds: 2),
         behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _showSyncDiagnostics() async {
+    final db = ref.read(databaseProvider);
+    final unresolved = await db.syncOutboxDao.unresolvedForAccount(
+      db.activeAccountId,
+    );
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Sync status'),
+        content: unresolved.isEmpty
+            ? const Text('All local changes have been uploaded.')
+            : SizedBox(
+                width: double.maxFinite,
+                child: ListView(
+                  shrinkWrap: true,
+                  children: unresolved.map((item) {
+                    final entity = item.entityType == 'tasks'
+                        ? 'Task'
+                        : item.entityType;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('$entity · ${item.state}'),
+                          const SizedBox(height: 4),
+                          SelectableText(
+                            item.lastError ??
+                                'Waiting for the next sync attempt.',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop();
+              try {
+                await db.syncOutboxDao.retryUnresolved(db.activeAccountId);
+                await SyncService(db).syncNow();
+              } catch (error) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(
+                  this.context,
+                ).showSnackBar(SnackBar(content: Text('Sync failed: $error')));
+              }
+              if (mounted) await _showSyncDiagnostics();
+            },
+            child: const Text('Sync now'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
       ),
     );
   }
@@ -169,6 +234,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   label: 'Manage Data',
                   subtitle: 'View, edit or clear your data',
                   onTap: _showComingSoon,
+                ),
+                _SettingsTile(
+                  icon: Icons.cloud_sync_outlined,
+                  iconColor: AppColors.info,
+                  label: 'Sync status',
+                  subtitle: 'View pending uploads and sync errors',
+                  onTap: _showSyncDiagnostics,
                 ),
                 _SettingsTile(
                   icon: Icons.download_outlined,

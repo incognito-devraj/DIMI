@@ -59,32 +59,37 @@ class SyncOutboxDao extends DatabaseAccessor<AppDatabase>
   }) async {
     final now = DateTime.now().toUtc();
     final effectiveLocalMutationAt = (localMutationAt ?? now).toUtc();
-    final existing = await (select(syncOutbox)
-          ..where((o) =>
-              o.localAccountId.equals(localAccountId) &
-              o.entityType.equals(entityType) &
-              o.localRowId.equals(localRowId)))
-        .getSingleOrNull();
+    final existing =
+        await (select(syncOutbox)..where(
+              (o) =>
+                  o.localAccountId.equals(localAccountId) &
+                  o.entityType.equals(entityType) &
+                  o.localRowId.equals(localRowId),
+            ))
+            .getSingleOrNull();
 
-    final effectiveOperation = existing?.operation == OutboxOperation.create &&
+    final effectiveOperation =
+        existing?.operation == OutboxOperation.create &&
             operation != OutboxOperation.delete
         ? OutboxOperation.create
         : operation;
 
     if (existing == null) {
-      await into(syncOutbox).insert(SyncOutboxCompanion.insert(
-            localAccountId: localAccountId,
-            authUserId: Value(authUserId),
-            entityType: entityType,
-            localRowId: localRowId,
-            serverId: Value(serverId),
-            operation: effectiveOperation,
-            dependencyRank: Value(dependencyRank),
-            queuedAt: now,
-            nextAttemptAt: Value(now),
-            baseRemoteUpdatedAt: Value(baseRemoteUpdatedAt?.toUtc()),
-            updatedAt: Value(effectiveLocalMutationAt),
-          ));
+      await into(syncOutbox).insert(
+        SyncOutboxCompanion.insert(
+          localAccountId: localAccountId,
+          authUserId: Value(authUserId),
+          entityType: entityType,
+          localRowId: localRowId,
+          serverId: Value(serverId),
+          operation: effectiveOperation,
+          dependencyRank: Value(dependencyRank),
+          queuedAt: now,
+          nextAttemptAt: Value(now),
+          baseRemoteUpdatedAt: Value(baseRemoteUpdatedAt?.toUtc()),
+          updatedAt: Value(effectiveLocalMutationAt),
+        ),
+      );
       db.scheduleLocalMutationSync();
       return;
     }
@@ -101,7 +106,8 @@ class SyncOutboxDao extends DatabaseAccessor<AppDatabase>
         baseRemoteUpdatedAt: Value(
           existing.operation == OutboxOperation.create
               ? existing.baseRemoteUpdatedAt?.toUtc()
-              : (existing.baseRemoteUpdatedAt?.toUtc() ?? baseRemoteUpdatedAt?.toUtc()),
+              : (existing.baseRemoteUpdatedAt?.toUtc() ??
+                    baseRemoteUpdatedAt?.toUtc()),
         ),
         updatedAt: Value(effectiveLocalMutationAt),
         lastError: const Value(null),
@@ -112,16 +118,15 @@ class SyncOutboxDao extends DatabaseAccessor<AppDatabase>
 
   Stream<List<SyncOutboxData>> watchReady({int? localAccountId}) {
     final query = select(syncOutbox)
-      ..where((o) =>
-          (localAccountId == null
-                  ? const Constant(true)
-                  : o.localAccountId.equals(localAccountId)) &
-              o.state.isIn([
-                OutboxState.pending,
-                OutboxState.retryableError,
-              ]) &
-              (o.nextAttemptAt.isNull() |
-                  o.nextAttemptAt.isSmallerOrEqualValue(DateTime.now())))
+      ..where(
+        (o) =>
+            (localAccountId == null
+                ? const Constant(true)
+                : o.localAccountId.equals(localAccountId)) &
+            o.state.isIn([OutboxState.pending, OutboxState.retryableError]) &
+            (o.nextAttemptAt.isNull() |
+                o.nextAttemptAt.isSmallerOrEqualValue(DateTime.now())),
+      )
       ..orderBy([
         (o) => OrderingTerm.asc(o.dependencyRank),
         (o) => OrderingTerm.asc(o.queuedAt),
@@ -130,54 +135,139 @@ class SyncOutboxDao extends DatabaseAccessor<AppDatabase>
     return query.watch();
   }
 
-  Future<int> pendingCount(int localAccountId) => (select(syncOutbox)
-        ..where((o) =>
-            o.localAccountId.equals(localAccountId) &
-            o.state.isIn([
-              OutboxState.pending,
-              OutboxState.processing,
-              OutboxState.retryableError,
-            ])))
-      .get()
-      .then((rows) => rows.length);
+  Future<int> pendingCount(int localAccountId) =>
+      (select(syncOutbox)..where(
+            (o) =>
+                o.localAccountId.equals(localAccountId) &
+                o.state.isIn([
+                  OutboxState.pending,
+                  OutboxState.processing,
+                  OutboxState.retryableError,
+                ]),
+          ))
+          .get()
+          .then((rows) => rows.length);
+
+  Future<List<SyncOutboxData>> unresolvedForAccount(int localAccountId) =>
+      (select(syncOutbox)..where(
+            (o) =>
+                o.localAccountId.equals(localAccountId) &
+                o.state.isNotIn([OutboxState.completed]),
+          ))
+          .get();
+
+  Future<void> retryUnresolved(int localAccountId) => customUpdate(
+    '''
+    UPDATE sync_outbox
+    SET state = ?, next_attempt_at = ?
+    WHERE local_account_id = ? AND state IN (?, ?, ?, ?)
+    ''',
+    variables: [
+      Variable.withString(OutboxState.pending),
+      Variable.withDateTime(DateTime.now().toUtc()),
+      Variable.withInt(localAccountId),
+      Variable.withString(OutboxState.retryableError),
+      Variable.withString(OutboxState.permanentError),
+      Variable.withString(OutboxState.pending),
+      Variable.withString(OutboxState.processing),
+    ],
+    updates: {syncOutbox},
+  );
+
+  Future<int> recoverInterruptedProcessing(int localAccountId) => customUpdate(
+    '''
+    UPDATE sync_outbox
+    SET state = ?, next_attempt_at = ?
+    WHERE local_account_id = ? AND state = ? AND
+      (next_attempt_at IS NULL OR next_attempt_at <= ?)
+    ''',
+    variables: [
+      Variable.withString(OutboxState.pending),
+      Variable.withDateTime(DateTime.now().toUtc()),
+      Variable.withInt(localAccountId),
+      Variable.withString(OutboxState.processing),
+      Variable.withDateTime(DateTime.now().toUtc()),
+    ],
+    updates: {syncOutbox},
+  );
+
+  /// Revives rows that older sync code incorrectly dead-lettered after a
+  /// transient transport failure. Keep the original error text for diagnosis;
+  /// the next retry will replace it with the latest result.
+  Future<int> requeueTransportFailures(int localAccountId) => customUpdate(
+    '''
+        UPDATE sync_outbox
+        SET state = ?, next_attempt_at = ?, last_error = NULL
+        WHERE local_account_id = ? AND state = ? AND (
+          last_error LIKE '%SocketException%' OR
+          last_error LIKE '%ClientException%' OR
+          last_error LIKE '%HandshakeException%' OR
+          last_error LIKE '%HttpException%' OR
+          last_error LIKE '%TimeoutException%' OR
+          last_error LIKE '%Failed host lookup%' OR
+          last_error LIKE '%Connection reset%'
+        )
+        ''',
+    variables: [
+      Variable.withString(OutboxState.pending),
+      Variable.withDateTime(DateTime.now().toUtc()),
+      Variable.withInt(localAccountId),
+      Variable.withString(OutboxState.permanentError),
+    ],
+    updates: {syncOutbox},
+  );
 
   Future<SyncOutboxData?> findByServerId(
     int localAccountId,
     String entityType,
     String serverId,
-  ) => (select(syncOutbox)..where((o) =>
-          o.localAccountId.equals(localAccountId) &
-          o.entityType.equals(entityType) &
-          o.serverId.equals(serverId)))
-      .getSingleOrNull();
+  ) =>
+      (select(syncOutbox)..where(
+            (o) =>
+                o.localAccountId.equals(localAccountId) &
+                o.entityType.equals(entityType) &
+                o.serverId.equals(serverId),
+          ))
+          .getSingleOrNull();
 
   Future<void> markProcessing(int id) =>
       (update(syncOutbox)..where((o) => o.id.equals(id))).write(
-        const SyncOutboxCompanion(state: Value(OutboxState.processing)),
+        SyncOutboxCompanion(
+          state: const Value(OutboxState.processing),
+          nextAttemptAt: Value(
+            DateTime.now().toUtc().add(const Duration(minutes: 2)),
+          ),
+        ),
       );
 
   /// Once a create entry points at an existing remote row, it must be sent
   /// as an update on subsequent attempts.
   Future<bool> promoteCreateToUpdate(int id) async {
-    final changed = await (update(syncOutbox)
-          ..where((o) =>
-              o.id.equals(id) & o.operation.equals(OutboxOperation.create)))
-        .write(
-      const SyncOutboxCompanion(
-        operation: Value(OutboxOperation.update),
-        state: Value(OutboxState.processing),
-      ),
-    );
+    final changed =
+        await (update(syncOutbox)..where(
+              (o) =>
+                  o.id.equals(id) & o.operation.equals(OutboxOperation.create),
+            ))
+            .write(
+              const SyncOutboxCompanion(
+                operation: Value(OutboxOperation.update),
+                state: Value(OutboxState.processing),
+              ),
+            );
     return changed > 0;
   }
 
   Future<void> markRetryable(int id, String error, {Duration? delay}) async {
-    final row = await (select(syncOutbox)..where((o) => o.id.equals(id))).getSingle();
+    final row = await (select(
+      syncOutbox,
+    )..where((o) => o.id.equals(id))).getSingle();
     await (update(syncOutbox)..where((o) => o.id.equals(id))).write(
       SyncOutboxCompanion(
         state: const Value(OutboxState.retryableError),
         attemptCount: Value(row.attemptCount + 1),
-        nextAttemptAt: Value(DateTime.now().add(delay ?? const Duration(minutes: 1))),
+        nextAttemptAt: Value(
+          DateTime.now().add(delay ?? const Duration(minutes: 1)),
+        ),
         lastError: Value(error),
         // Keep updatedAt as the local mutation version; retry time is already
         // represented by nextAttemptAt.
@@ -200,16 +290,17 @@ class SyncOutboxDao extends DatabaseAccessor<AppDatabase>
     int id,
     DateTime expectedLocalMutationAt,
   ) async {
-    final changed = await (update(syncOutbox)
-          ..where((o) =>
-              o.id.equals(id) &
-              o.updatedAt.equals(expectedLocalMutationAt)))
-        .write(
-      SyncOutboxCompanion(
-        state: const Value(OutboxState.completed),
-        lastError: const Value(null),
-      ),
-    );
+    final changed =
+        await (update(syncOutbox)..where(
+              (o) =>
+                  o.id.equals(id) & o.updatedAt.equals(expectedLocalMutationAt),
+            ))
+            .write(
+              SyncOutboxCompanion(
+                state: const Value(OutboxState.completed),
+                lastError: const Value(null),
+              ),
+            );
     return changed > 0;
   }
 
@@ -218,16 +309,18 @@ class SyncOutboxDao extends DatabaseAccessor<AppDatabase>
     DateTime expectedLocalMutationAt,
     DateTime remoteUpdatedAt,
   ) async {
-    final changed = await (update(syncOutbox)
-          ..where((o) =>
-              o.id.equals(id) & o.updatedAt.equals(expectedLocalMutationAt)))
-        .write(
-      SyncOutboxCompanion(
-        state: const Value(OutboxState.pending),
-        baseRemoteUpdatedAt: Value(remoteUpdatedAt.toUtc()),
-        nextAttemptAt: Value(DateTime.now().toUtc()),
-      ),
-    );
+    final changed =
+        await (update(syncOutbox)..where(
+              (o) =>
+                  o.id.equals(id) & o.updatedAt.equals(expectedLocalMutationAt),
+            ))
+            .write(
+              SyncOutboxCompanion(
+                state: const Value(OutboxState.pending),
+                baseRemoteUpdatedAt: Value(remoteUpdatedAt.toUtc()),
+                nextAttemptAt: Value(DateTime.now().toUtc()),
+              ),
+            );
     return changed > 0;
   }
 
@@ -239,11 +332,13 @@ class SyncOutboxDao extends DatabaseAccessor<AppDatabase>
         ),
       );
 
-  Future<int> removeCompleted({int? localAccountId}) => (delete(syncOutbox)
-        ..where((o) =>
-            o.state.equals(OutboxState.completed) &
-            (localAccountId == null
-                ? const Constant(true)
-                : o.localAccountId.equals(localAccountId))))
-      .go();
+  Future<int> removeCompleted({int? localAccountId}) =>
+      (delete(syncOutbox)..where(
+            (o) =>
+                o.state.equals(OutboxState.completed) &
+                (localAccountId == null
+                    ? const Constant(true)
+                    : o.localAccountId.equals(localAccountId)),
+          ))
+          .go();
 }

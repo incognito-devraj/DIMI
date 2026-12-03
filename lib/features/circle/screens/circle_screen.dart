@@ -7,6 +7,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/motion/dimi_motion.dart';
 import '../../../data/database.dart';
+import '../../../providers/database_provider.dart';
+import '../../../services/sync_service.dart';
 import '../../../theme/app_theme.dart';
 import '../../../utils/time_format.dart';
 import '../../../providers/task_providers.dart';
@@ -243,6 +245,40 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
     ref.invalidate(circleMyProfileProvider);
     setState(() => _feedState = _FeedLoading());
     _loadFeed();
+  }
+
+  Future<void> _refreshCircleAndRetrySync() async {
+    final db = ref.read(databaseProvider);
+    Object? syncError;
+    try {
+      // A manual pull is an explicit retry request: make queued, failed, and
+      // interrupted rows immediately eligible before draining the outbox.
+      await db.syncOutboxDao.retryUnresolved(db.activeAccountId);
+      await SyncService(db).syncNow();
+    } catch (error, stackTrace) {
+      syncError = error;
+      debugPrint('[DIMI sync] Circle pull-to-refresh failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    if (!mounted) return;
+    _clearAndReload();
+    final load = _loadOperation;
+    if (load != null) await load;
+    if (!mounted) return;
+
+    final unresolved = await db.syncOutboxDao.unresolvedForAccount(
+      db.activeAccountId,
+    );
+    if ((unresolved.isNotEmpty || syncError != null) && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Some changes are still waiting to sync. Check Settings → Data & Sync → Sync status.',
+          ),
+        ),
+      );
+    }
   }
 
   void _openProfileSheet() {
@@ -588,7 +624,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                 Expanded(
                   child: RefreshIndicator(
                     color: AppColors.accent,
-                    onRefresh: () async => _clearAndReload(),
+                    onRefresh: _refreshCircleAndRetrySync,
                     child: ScrollConfiguration(
                       behavior: const MaterialScrollBehavior().copyWith(
                         overscroll: false,
