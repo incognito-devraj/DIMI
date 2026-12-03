@@ -1,4 +1,18 @@
-DIMI 2.1.0 - Share progress and plan your routine
+DIMI 2.1.3 - More reliable sync and Circle updates
+
+WHAT'S NEW
+Fixed a local SQL parameter typing error that could stop queued tasks from uploading. Sync now preserves retryable changes and lets you retry pending uploads from Settings > Data & Sync > Sync status.
+
+Circle refreshes shared planner activity when a friend makes a change and when the connection returns. Google sign-in and the existing local-first flow are retained.
+
+UPDATING DIMI
+Open Settings > Check for Updates and install the update. After updating, open Sync status and tap Sync now once to retry changes that were waiting on the previous version.
+
+Thanks for using DIMI!
+
+---
+
+DIMI 2.1.2 - Share progress and plan your routine
 
 WHAT'S NEW
 Circle now keeps friends' shared planner activity in sync as changes arrive, and lets you expand a feed card to see the rest of that day's tasks. Circle requests and feed states update more smoothly.

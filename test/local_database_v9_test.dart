@@ -505,7 +505,10 @@ void main() {
 
   test('heatmap query is bounded to requested planner range', () async {
     final now = DateTime.now();
-    await db.taskDao.insertTask(
+    // Historical planner rows can exist from before past-date creation was
+    // blocked. Seed directly so this query-range test does not exercise the
+    // current DAO validation rule.
+    await db.into(db.tasks).insert(
       TasksCompanion.insert(
         title: 'Old',
         category: 'Study',

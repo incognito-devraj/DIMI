@@ -81,10 +81,11 @@ void main() {
   tearDown(() => db.close());
 
   test('planner flag is serialized as boolean and survives sync refresh', () async {
+    final eventDate = DateTime.now().add(const Duration(days: 1));
     final id = await db.taskDao.insertTask(TasksCompanion.insert(
       title: 'Persistent planner event',
       category: 'Study',
-      dueDate: DateTime(2026, 9, 21),
+      dueDate: DateTime(eventDate.year, eventDate.month, eventDate.day),
       dueTime: const Value('10:00'),
       isPlannerEntry: const Value(true),
       createdAt: DateTime(2026, 9, 20, 9),
@@ -120,7 +121,8 @@ void main() {
   });
 
   test('multiple planner events remain visible after sync and provider rebuild', () async {
-    final eventDate = DateTime(2026, 9, 21);
+    final tomorrow = DateTime.now().add(const Duration(days: 1));
+    final eventDate = DateTime(tomorrow.year, tomorrow.month, tomorrow.day);
     final ids = <int>[];
     for (var index = 1; index <= 3; index++) {
       ids.add(await db.taskDao.insertTask(TasksCompanion.insert(

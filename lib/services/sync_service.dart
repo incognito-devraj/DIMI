@@ -627,7 +627,10 @@ class SyncService {
       return false;
     }
     final assignments = <String>[];
-    final vars = <Variable<Object>>[];
+    // Keep each Variable's concrete SQL type (int/string) intact. Widening
+    // this list to Variable<Object> makes Drift look up an SQL codec for
+    // Object when customUpdate binds the parameters.
+    final vars = <Variable>[];
     if (serverId != null) {
       assignments.add('server_id = ?');
       vars.add(Variable.withString(serverId));
