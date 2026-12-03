@@ -179,6 +179,123 @@ class TaskDao extends DatabaseAccessor<AppDatabase> with _$TaskDaoMixin {
     return id;
   }
 
+  /// Materializes a recurring planner event as ordinary local task rows.
+  /// Each row enters the existing sync outbox, so it works offline and syncs
+  /// through the same path as a task created by hand.
+  Future<List<Task>> createPlannerRecurrences({
+    required Task source,
+    required bool sameWeekday,
+    required DateTime repeatUntil,
+  }) async {
+    if (!source.isPlannerEntry) {
+      throw ArgumentError.value(source.id, 'source', 'Must be a planner task');
+    }
+    final currentSource = await getById(source.id);
+    if (source.localAccountId != db.activeAccountId ||
+        source.deletedAt != null ||
+        currentSource == null ||
+        !currentSource.isPlannerEntry) {
+      throw StateError('Planner task is no longer available.');
+    }
+    final template = currentSource;
+    final end = DateTime(repeatUntil.year, repeatUntil.month, repeatUntil.day);
+    final start = DateTime(
+      template.dueDate.year,
+      template.dueDate.month,
+      template.dueDate.day,
+    );
+    if (_isPastPlannerDate(start)) {
+      throw StateError('Past planner events cannot be repeated.');
+    }
+    final now = DateTime.now();
+    final dates = <DateTime>[];
+    var occurrence = sameWeekday
+        ? _addCalendarDays(start, 7)
+        : _addMonthsPreservingDay(start, 1);
+    // The custom end date is limited to ten years in the UI. This covers the
+    // maximum weekly series in that range while keeping a hard safety bound.
+    while (!occurrence.isAfter(end) && dates.length < 522) {
+      dates.add(occurrence);
+      occurrence = sameWeekday
+          ? _addCalendarDays(occurrence, 7)
+          : _addMonthsPreservingDay(start, dates.length + 1);
+    }
+    if (dates.isEmpty) return const [];
+    final sourceReminder = await db.reminderDao.getByTaskId(template.id);
+    final sourceTime = _plannerDateTime(start, template.dueTime);
+    final reminderOffset = sourceReminder == null
+        ? Duration.zero
+        : sourceReminder.dueAt.difference(sourceTime);
+
+    return transaction(() async {
+      final created = <Task>[];
+      for (final date in dates) {
+        final dayEnd = date.add(const Duration(days: 1));
+        final matches =
+            await (select(tasks)..where(
+                  (t) =>
+                      t.localAccountId.equals(db.activeAccountId) &
+                      t.deletedAt.isNull() &
+                      t.isPlannerEntry.equals(true) &
+                      t.title.equals(template.title) &
+                      t.category.equals(template.category) &
+                      (template.description == null
+                          ? t.description.isNull()
+                          : t.description.equals(template.description!)) &
+                      t.dueDate.isBiggerOrEqualValue(date) &
+                      t.dueDate.isSmallerThanValue(dayEnd) &
+                      (template.dueTime == null
+                          ? t.dueTime.isNull()
+                          : t.dueTime.equals(template.dueTime!)),
+                ))
+                .get();
+        if (matches.isNotEmpty) continue;
+
+        final id = await into(tasks).insert(
+          TasksCompanion.insert(
+            localAccountId: Value(db.activeAccountId),
+            title: template.title,
+            description: Value(template.description),
+            category: template.category,
+            isPlannerEntry: const Value(true),
+            dueDate: date,
+            dueTime: Value(template.dueTime),
+            isCompleted: const Value(false),
+            completedAt: const Value(null),
+            createdAt: now,
+            updatedAt: Value(now),
+          ),
+        );
+        final row = await (select(
+          tasks,
+        )..where((t) => t.id.equals(id))).getSingle();
+        await db.syncOutboxDao.enqueue(
+          localAccountId: db.activeAccountId,
+          entityType: OutboxEntity.task,
+          localRowId: id,
+          operation: OutboxOperation.create,
+          serverId: row.serverId,
+          dependencyRank: OutboxDependencyRank.task,
+        );
+        if (sourceReminder != null) {
+          await db.reminderDao.insertReminder(
+            RemindersCompanion.insert(
+              taskId: Value(id),
+              title: template.title,
+              dueAt: _plannerDateTime(
+                date,
+                template.dueTime,
+              ).add(reminderOffset),
+              isEnabled: const Value(true),
+            ),
+          );
+        }
+        created.add(row);
+      }
+      return created;
+    });
+  }
+
   Future<bool> updateTask(TasksCompanion entry) async {
     final before =
         await (select(tasks)..where(
@@ -231,8 +348,9 @@ class TaskDao extends DatabaseAccessor<AppDatabase> with _$TaskDaoMixin {
             ))
             .getSingleOrNull();
     if (task == null ||
-        (task.isPlannerEntry && _isPastPlannerDate(task.dueDate)))
+        (task.isPlannerEntry && _isPastPlannerDate(task.dueDate))) {
       return;
+    }
     await transaction(() async {
       final now = DateTime.now();
       await (update(tasks)..where(
@@ -411,8 +529,9 @@ class TaskDao extends DatabaseAccessor<AppDatabase> with _$TaskDaoMixin {
             ))
             .getSingleOrNull();
     if (task == null ||
-        (task.isPlannerEntry && _isPastPlannerDate(task.dueDate)))
+        (task.isPlannerEntry && _isPastPlannerDate(task.dueDate))) {
       return 0;
+    }
     return transaction(() async {
       // Keep the tombstone version strictly after a timestamp captured just
       // before this operation, including stores that round DateTime values.
@@ -483,8 +602,9 @@ class TaskDao extends DatabaseAccessor<AppDatabase> with _$TaskDaoMixin {
               ))
               .getSingleOrNull();
       if (task == null ||
-          (task.isPlannerEntry && _isPastPlannerDate(task.dueDate)))
+          (task.isPlannerEntry && _isPastPlannerDate(task.dueDate))) {
         return null;
+      }
       final reminder =
           await (select(reminders)..where(
                 (r) =>
@@ -566,3 +686,21 @@ bool _isPastPlannerDate(DateTime date) {
 
 DateTime? _remoteVersion(Task task) =>
     SyncTimestamp.parse(task.remoteUpdatedAt);
+
+DateTime _addMonthsPreservingDay(DateTime date, int months) {
+  final monthIndex = date.year * 12 + date.month - 1 + months;
+  final year = monthIndex ~/ 12;
+  final month = monthIndex % 12 + 1;
+  final lastDay = DateTime(year, month + 1, 0).day;
+  return DateTime(year, month, date.day.clamp(1, lastDay));
+}
+
+DateTime _addCalendarDays(DateTime date, int days) =>
+    DateTime(date.year, date.month, date.day + days);
+
+DateTime _plannerDateTime(DateTime date, String? time) {
+  final parts = time?.split(':') ?? const [];
+  final hour = parts.length == 2 ? int.tryParse(parts[0]) ?? 0 : 0;
+  final minute = parts.length == 2 ? int.tryParse(parts[1]) ?? 0 : 0;
+  return DateTime(date.year, date.month, date.day, hour, minute);
+}

@@ -15,6 +15,101 @@ void main() {
 
   tearDown(() => db.close());
 
+  test(
+    'monthly recurrence clamps dates, syncs, and keeps completions separate',
+    () async {
+      final start = DateTime(DateTime.now().year + 1, 1, 31, 10);
+      final sourceId = await db.taskDao.insertTask(
+        TasksCompanion.insert(
+          title: 'Monthly planner event',
+          description: const Value('Recurring test'),
+          category: 'Study',
+          dueDate: start,
+          dueTime: const Value('10:00'),
+          isPlannerEntry: const Value(true),
+          createdAt: DateTime.now(),
+        ),
+      );
+      await db.reminderDao.insertReminder(
+        RemindersCompanion.insert(
+          taskId: Value(sourceId),
+          title: 'Monthly planner event',
+          dueAt: DateTime(start.year, start.month, start.day, 9, 50),
+        ),
+      );
+      final source = (await db.taskDao.getById(sourceId))!;
+
+      final created = await db.taskDao.createPlannerRecurrences(
+        source: source,
+        sameWeekday: false,
+        repeatUntil: DateTime(start.year, 4, 30),
+      );
+
+      expect(created, hasLength(3));
+      expect(
+        created.map(
+          (task) =>
+              DateTime(task.dueDate.year, task.dueDate.month, task.dueDate.day),
+        ),
+        [
+          DateTime(start.year, 2, 28),
+          DateTime(start.year, 3, 31),
+          DateTime(start.year, 4, 30),
+        ],
+      );
+      expect(created.every((task) => !task.isCompleted), isTrue);
+
+      final firstReminder = await db.reminderDao.getByTaskId(created.first.id);
+      expect(firstReminder?.dueAt, DateTime(start.year, 2, 28, 9, 50));
+
+      await db.taskDao.toggleCompleted(created.first.id, true);
+      expect((await db.taskDao.getById(sourceId))?.isCompleted, isFalse);
+      expect((await db.taskDao.getById(created[1].id))?.isCompleted, isFalse);
+      expect((await db.taskDao.getById(created.first.id))?.isCompleted, isTrue);
+
+      expect(
+        await db.taskDao.createPlannerRecurrences(
+          source: source,
+          sameWeekday: false,
+          repeatUntil: DateTime(start.year, 4, 30),
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'weekly recurrence uses calendar weekdays and creates independent rows',
+    () async {
+      final start = DateTime.now().add(const Duration(days: 20));
+      final sourceId = await db.taskDao.insertTask(
+        TasksCompanion.insert(
+          title: 'Weekly planner event',
+          category: 'Personal',
+          dueDate: start,
+          dueTime: const Value('08:00'),
+          isPlannerEntry: const Value(true),
+          createdAt: DateTime.now(),
+        ),
+      );
+      final source = (await db.taskDao.getById(sourceId))!;
+      final end = DateTime(start.year, start.month, start.day + 22);
+
+      final created = await db.taskDao.createPlannerRecurrences(
+        source: source,
+        sameWeekday: true,
+        repeatUntil: end,
+      );
+
+      expect(created, hasLength(3));
+      expect(
+        created.every((task) => task.dueDate.weekday == start.weekday),
+        isTrue,
+      );
+      expect(created.every((task) => task.dueDate.isAfter(start)), isTrue);
+    },
+  );
+
   test('same-day planner events can be completed', () async {
     final id = await db.taskDao.insertTask(
       TasksCompanion.insert(
@@ -174,15 +269,20 @@ void main() {
   });
 
   test('past planner events cannot be completed or deleted', () async {
-    final id = await db.taskDao.insertTask(
-      TasksCompanion.insert(
-        title: 'Past planner event',
-        category: 'Study',
-        dueDate: DateTime.now().subtract(const Duration(days: 1)),
-        isPlannerEntry: const Value(true),
-        createdAt: DateTime.now(),
-      ),
-    );
+    // Seed a legacy past row directly; the DAO now correctly blocks creating
+    // new Planner entries for previous days.
+    final id = await db
+        .into(db.tasks)
+        .insert(
+          TasksCompanion.insert(
+            localAccountId: Value(db.activeAccountId),
+            title: 'Past planner event',
+            category: 'Study',
+            dueDate: DateTime.now().subtract(const Duration(days: 1)),
+            isPlannerEntry: const Value(true),
+            createdAt: DateTime.now(),
+          ),
+        );
 
     await db.taskDao.toggleCompleted(id, true);
     expect(await db.taskDao.deleteTask(id), 0);

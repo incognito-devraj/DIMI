@@ -21,7 +21,7 @@ void main() {
   tearDown(() => db.close());
 
   test('normal events show one time and snoozed events show both', () async {
-    final date = DateTime(2026, 11, 27);
+    final date = DateTime.now().add(const Duration(days: 1));
     final taskId = await db.taskDao.insertTask(
       TasksCompanion.insert(
         title: 'Review notes',
@@ -41,13 +41,13 @@ void main() {
       RemindersCompanion.insert(
         taskId: Value(taskId),
         title: 'Review notes',
-        dueAt: DateTime(2026, 11, 27, 0, 20),
+        dueAt: DateTime(date.year, date.month, date.day, 0, 20),
       ),
     );
     await db.reminderDao.updateReminder(
       RemindersCompanion(
         id: Value(reminderId),
-        dueAt: Value(DateTime(2026, 11, 27, 0, 25)),
+        dueAt: Value(DateTime(date.year, date.month, date.day, 0, 25)),
       ),
     );
     final reminder =
@@ -59,7 +59,7 @@ void main() {
   test(
     'repeated snoozes preserve original task time and latest local dueAt',
     () async {
-      final date = DateTime(2026, 11, 27);
+      final date = DateTime.now().add(const Duration(days: 1));
       final taskId = await db.taskDao.insertTask(
         TasksCompanion.insert(
           title: 'Prepare presentation',
@@ -74,14 +74,14 @@ void main() {
         RemindersCompanion.insert(
           taskId: Value(taskId),
           title: 'Prepare presentation',
-          dueAt: DateTime(2026, 11, 27, 12, 20),
+          dueAt: DateTime(date.year, date.month, date.day, 12, 20),
         ),
       );
-      final latest = DateTime(2026, 11, 27, 12, 40);
+      final latest = DateTime(date.year, date.month, date.day, 12, 40);
       await db.reminderDao.updateReminder(
         RemindersCompanion(
           id: Value(reminderId),
-          dueAt: Value(DateTime(2026, 11, 27, 12, 25)),
+          dueAt: Value(DateTime(date.year, date.month, date.day, 12, 25)),
         ),
       );
       await db.reminderDao.updateReminder(
@@ -156,7 +156,6 @@ void main() {
           dateLabel: '27 Nov – 14 Dec 2026',
           events: events.take(count).toList(),
           profileName: 'Devraj Mukherjee',
-          profileEmail: 'devraj@example.com',
         );
         final decoded = image.decodePng(png)!;
         expect(decoded.width, 720);

@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../data/database.dart';
+import '../../data/daos/task_dao.dart';
 import '../../providers/task_providers.dart';
 import '../../providers/reminder_providers.dart';
 import '../../providers/profile_providers.dart';
@@ -15,6 +17,7 @@ import '../../widgets/empty_state.dart';
 import '../../core/motion/dimi_motion.dart';
 import '../../widgets/dimi_add_action_button.dart';
 import '../../widgets/pill_segmented_control.dart';
+import '../../widgets/dimi_page_header.dart';
 import '../../widgets_modals/add_task_sheet.dart';
 import '../../widgets/dimi_activity_heatmap.dart';
 import '../../widgets/dimi_action_dialog.dart';
@@ -45,6 +48,9 @@ Future<void> _setPlannerEventCompleted(
 
 DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
+DateTime _addCalendarDays(DateTime date, int days) =>
+    DateTime(date.year, date.month, date.day + days);
+
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 class PlannerScreen extends ConsumerStatefulWidget {
@@ -68,9 +74,12 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
 
   late DateTime _selected;
   late int _view; // 0=Day, 1=Week, 2=Month
+  late PageController _pages;
   bool _showAddButton = true;
+  bool _showLongPressHint = false;
 
   static const _plannerDateKey = 'dimi_planner_selected_date_v1';
+  static const _longPressHintKey = 'dimi_planner_long_press_hint_dismissed_v1';
 
   @override
   void initState() {
@@ -85,6 +94,14 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
       _view = _lastView;
       if (_lastSelected == null) _restorePlannerPosition();
     }
+    _pages = PageController(initialPage: _view);
+    unawaited(_loadLongPressHint());
+  }
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
   }
 
   Future<void> _restorePlannerPosition() async {
@@ -100,6 +117,19 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
           : 0;
       _rememberPlannerPosition();
     });
+    if (_pages.hasClients) _pages.jumpToPage(_view);
+  }
+
+  Future<void> _loadLongPressHint() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted || prefs.getBool(_longPressHintKey) == true) return;
+    setState(() => _showLongPressHint = true);
+  }
+
+  Future<void> _dismissLongPressHint() async {
+    setState(() => _showLongPressHint = false);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_longPressHintKey, true);
   }
 
   void _rememberPlannerPosition() {
@@ -352,6 +382,7 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
       backgroundColor: AppColors.background,
       body: NotificationListener<UserScrollNotification>(
         onNotification: (notification) {
+          if (notification.metrics.axis != Axis.vertical) return false;
           final visible = switch (notification.direction) {
             ScrollDirection.reverse => false,
             ScrollDirection.forward => true,
@@ -374,35 +405,22 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
                   AppSpacing.screenHorizontal,
                   0,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Planner',
-                            style: TextStyle(
-                              fontFamily: 'Poppins',
-                              fontSize: 26,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Share Planner',
-                          onPressed: canSharePlanner ? _sharePlanner : null,
-                          color: canSharePlanner
-                              ? AppColors.success
-                              : AppColors.textSecondary,
-                          splashRadius: 22,
-                          icon: const Icon(Icons.ios_share_rounded),
-                        ),
-                      ],
+                child: DimiPageHeader(
+                  title: 'Planner',
+                  trailing: IconButton(
+                    tooltip: 'Share Planner',
+                    onPressed: canSharePlanner ? _sharePlanner : null,
+                    color: canSharePlanner
+                        ? AppColors.success
+                        : AppColors.textSecondary,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 32,
+                      height: 32,
                     ),
-                    const SizedBox(height: 3),
-                  ],
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.ios_share_rounded, size: 19),
+                  ),
                 ),
               ),
               const SizedBox(height: 14),
@@ -417,18 +435,20 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
                   child: PillSegmentedControl(
                     options: _kViews,
                     selected: _view,
+                    pageController: _pages,
                     onSelected: (i) {
                       if (i != _view) {
-                        setState(() {
-                          _view = i;
-                          _rememberPlannerPosition();
-                        });
+                        _pages.animateToPage(
+                          i,
+                          duration: DimiMotion.smooth,
+                          curve: DimiMotion.transitionCurve,
+                        );
                       }
                     },
                   ),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
 
               // ── Date navigation ──────────────────────────────────────────
               Padding(
@@ -491,43 +511,99 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
               const SizedBox(height: 14),
 
               // ── Content ──────────────────────────────────────────────────
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 110),
-                  reverseDuration: const Duration(milliseconds: 80),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
-                  transitionBuilder: (child, animation) =>
-                      FadeTransition(opacity: animation, child: child),
-                  layoutBuilder: (currentChild, previousChildren) =>
-                      currentChild ?? const SizedBox.shrink(),
-                  child: RepaintBoundary(
-                    key: ValueKey(_view),
-                    child: switch (_view) {
-                      1 => _WeekView(
-                        anchorDate: _selected,
-                        fabVisible: showDayFab,
-                        onDayTap: (d) => setState(() {
-                          _selected = d;
-                          _view = 0;
-                          _rememberPlannerPosition();
-                        }),
-                      ),
-                      2 => _PremiumMonthView(
-                        anchorDate: _selected,
-                        fabVisible: showDayFab,
-                        onDayTap: (d) => setState(() {
-                          _selected = d;
-                          _rememberPlannerPosition();
-                        }),
-                      ),
-                      _ => _DayView(
-                        date: _selected,
-                        fabVisible: showDayFab,
-                        highlightTaskId: widget.highlightTaskId,
-                      ),
-                    },
+              if (_showLongPressHint && _view == 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.screenHorizontal,
+                    0,
+                    AppSpacing.screenHorizontal,
+                    8,
                   ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceDark,
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.touch_app_outlined,
+                          size: 18,
+                          color: AppColors.accent,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Hold any task to see more options.',
+                            style: TextStyle(
+                              fontFamily: 'Poppins',
+                              fontSize: 11,
+                              color: AppColors.surface,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 28,
+                            height: 28,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: _dismissLongPressHint,
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            size: 17,
+                            color: AppColors.surface,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: PillTabContent(
+                  controller: _pages,
+                  onPageChanged: (index) {
+                    if (index == _view) return;
+                    setState(() {
+                      _view = index;
+                      _rememberPlannerPosition();
+                    });
+                  },
+                  children: [
+                    _DayView(
+                      date: _selected,
+                      fabVisible: showDayFab,
+                      highlightTaskId: widget.highlightTaskId,
+                    ),
+                    _WeekView(
+                      anchorDate: _selected,
+                      fabVisible: showDayFab,
+                      onDayTap: (d) {
+                        setState(() {
+                          _selected = d;
+                          _rememberPlannerPosition();
+                        });
+                        _pages.animateToPage(
+                          0,
+                          duration: DimiMotion.smooth,
+                          curve: DimiMotion.transitionCurve,
+                        );
+                      },
+                    ),
+                    _PremiumMonthView(
+                      anchorDate: _selected,
+                      fabVisible: showDayFab,
+                      onDayTap: (d) => setState(() {
+                        _selected = d;
+                        _rememberPlannerPosition();
+                      }),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -1711,6 +1787,126 @@ class _PlannerCard extends StatelessWidget {
   );
 }
 
+Future<String?> _showPlannerTaskOptions(
+  BuildContext context,
+  String taskTitle,
+) {
+  return showDialog<String>(
+    context: context,
+    barrierDismissible: true,
+    builder: (dialogContext) {
+      Widget option({
+        required String label,
+        required String value,
+        required IconData icon,
+        bool highlighted = false,
+        bool destructive = false,
+      }) {
+        final color = destructive
+            ? AppColors.danger
+            : highlighted
+            ? AppColors.accent
+            : AppColors.textPrimary;
+        return Material(
+          color: highlighted ? AppColors.accentSoft : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => Navigator.of(dialogContext).pop(value),
+            child: SizedBox(
+              height: 46,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 19, color: color),
+                    const SizedBox(width: 12),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontFamily: 'Poppins',
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: color,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      return Center(
+        child: Material(
+          color: Colors.transparent,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(dialogContext).width - 48,
+            ),
+            child: Container(
+              width: 330,
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.16),
+                    blurRadius: 28,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    taskTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'Poppins',
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  option(
+                    label: 'Edit Task',
+                    value: 'edit',
+                    icon: Icons.edit_outlined,
+                  ),
+                  option(
+                    label: 'Set Recurrence',
+                    value: 'recurrence',
+                    icon: Icons.repeat_rounded,
+                    highlighted: true,
+                  ),
+                  option(
+                    label: 'Move to Date',
+                    value: 'move',
+                    icon: Icons.event_available_outlined,
+                  ),
+                  option(
+                    label: 'Delete',
+                    value: 'delete',
+                    icon: Icons.delete_outline_rounded,
+                    destructive: true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 class _TaskTile extends ConsumerWidget {
   const _TaskTile({
     required this.task,
@@ -1860,30 +2056,18 @@ class _TaskTile extends ConsumerWidget {
   Future<void> _showOptions(BuildContext context, WidgetRef ref) async {
     final isFuture = _isFuturePlannerTask(task);
     if (_isPastPlannerTask(task)) return;
-    final action = await showDimiActionDialog<String>(
-      context,
-      title: 'Manage planner event',
-      message: 'Update the event details or remove it from your plan.',
-      actions: [
-        const DimiDialogAction(
-          label: 'Edit',
-          value: 'edit',
-          icon: Icons.edit_outlined,
-        ),
-        const DimiDialogAction(
-          label: 'Delete',
-          value: 'delete',
-          icon: Icons.delete_outline,
-          primary: true,
-          destructive: true,
-        ),
-      ],
-    );
+    final action = await _showPlannerTaskOptions(context, task.title);
     if (!context.mounted) return;
     final dao = ref.read(taskDaoProvider);
     switch (action) {
       case 'edit':
         await showAddTaskSheet(context, existingTask: task, plannerEntry: true);
+        break;
+      case 'recurrence':
+        await _setRecurrence(context, ref, dao);
+        break;
+      case 'move':
+        await _moveToDate(context, ref, dao);
         break;
       case 'delete':
         final ok = await showDimiActionDialog<bool>(
@@ -1911,6 +2095,430 @@ class _TaskTile extends ConsumerWidget {
         break;
     }
   }
+
+  Future<void> _moveToDate(
+    BuildContext context,
+    WidgetRef ref,
+    TaskDao dao,
+  ) async {
+    final today = _dateOnly(DateTime.now());
+    final lastDate = DateTime(today.year + 10);
+    final initialDate = task.dueDate.isBefore(today)
+        ? today
+        : task.dueDate.isAfter(lastDate)
+        ? lastDate
+        : task.dueDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: today,
+      lastDate: lastDate,
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: Theme.of(context).colorScheme
+              .copyWith(primary: AppColors.accent, surface: AppColors.surface),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    final movedDate = _dateOnly(picked);
+    final changed = await dao.updateTask(
+      TasksCompanion(id: Value(task.id), dueDate: Value(movedDate)),
+    );
+    if (!changed) return;
+
+    final reminderDao = ref.read(reminderDaoProvider);
+    final reminder = await reminderDao.getByTaskId(task.id);
+    if (reminder != null) {
+      final movedReminderAt = DateTime(
+        movedDate.year,
+        movedDate.month,
+        movedDate.day,
+        reminder.dueAt.hour,
+        reminder.dueAt.minute,
+      );
+      await reminderDao.updateReminder(
+        RemindersCompanion(
+          id: Value(reminder.id),
+          dueAt: Value(movedReminderAt),
+        ),
+      );
+      final updatedReminder = await reminderDao.getById(reminder.id);
+      if (updatedReminder != null && updatedReminder.isEnabled) {
+        await NotificationService.instance.scheduleReminder(updatedReminder);
+      }
+    }
+  }
+
+  Future<void> _setRecurrence(
+    BuildContext context,
+    WidgetRef ref,
+    TaskDao dao,
+  ) async {
+    final selection = await showModalBottomSheet<_RecurrenceSelection>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _SetRecurrenceSheet(startDate: task.dueDate),
+    );
+    if (selection == null || !context.mounted) return;
+    final created = await dao.createPlannerRecurrences(
+      source: task,
+      sameWeekday: selection.sameWeekday,
+      repeatUntil: selection.repeatUntil,
+    );
+    final reminderDao = ref.read(reminderDaoProvider);
+    for (final occurrence in created) {
+      final reminder = await reminderDao.getByTaskId(occurrence.id);
+      if (reminder != null && reminder.isEnabled) {
+        await NotificationService.instance.scheduleReminder(reminder);
+      }
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            created.isEmpty
+                ? 'No new recurrence dates were available.'
+                : '${created.length} ${created.length == 1 ? 'task' : 'tasks'} added to your Planner.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+}
+
+enum _RepeatEnd { nextWeek, nextMonth, nextYear, custom }
+
+class _RecurrenceSelection {
+  const _RecurrenceSelection({
+    required this.sameWeekday,
+    required this.repeatUntil,
+  });
+
+  final bool sameWeekday;
+  final DateTime repeatUntil;
+}
+
+class _SetRecurrenceSheet extends StatefulWidget {
+  const _SetRecurrenceSheet({required this.startDate});
+  final DateTime startDate;
+
+  @override
+  State<_SetRecurrenceSheet> createState() => _SetRecurrenceSheetState();
+}
+
+class _SetRecurrenceSheetState extends State<_SetRecurrenceSheet> {
+  bool _sameWeekday = true;
+  _RepeatEnd _repeatEnd = _RepeatEnd.nextMonth;
+  DateTime? _customEnd;
+
+  DateTime get _endDate {
+    final start = _dateOnly(widget.startDate);
+    return switch (_repeatEnd) {
+      _RepeatEnd.nextWeek => _addCalendarDays(start, 7),
+      _RepeatEnd.nextMonth => _addCalendarMonths(start, 1),
+      _RepeatEnd.nextYear => _addCalendarMonths(start, 12),
+      _RepeatEnd.custom => _customEnd ?? _addCalendarMonths(start, 1),
+    };
+  }
+
+  Future<void> _pickCustomEnd() async {
+    final start = _dateOnly(widget.startDate);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _customEnd ?? _addCalendarMonths(start, 1),
+      firstDate: _addCalendarDays(start, 1),
+      lastDate: DateTime(start.year + 10),
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: Theme.of(context).colorScheme
+              .copyWith(primary: AppColors.accent, surface: AppColors.surface),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null) setState(() => _customEnd = _dateOnly(picked));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: media.size.height * 0.82),
+          child: SingleChildScrollView(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
+              decoration: const BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: AppColors.divider,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: const BoxDecoration(
+                          color: AppColors.accentSoft,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.repeat_rounded,
+                          color: AppColors.accent,
+                          size: 21,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Set Recurrence',
+                              style: TextStyle(
+                                fontFamily: 'Poppins',
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              'Repeat this task automatically',
+                              style: TextStyle(
+                                fontFamily: 'Poppins',
+                                fontSize: 10,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _RecurrenceChoice(
+                          selected: _sameWeekday,
+                          icon: Icons.calendar_view_week_rounded,
+                          title: 'Same Weekday',
+                          subtitle:
+                              'Every ${DateFormat('EEEE').format(widget.startDate)}',
+                          onTap: () => setState(() => _sameWeekday = true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _RecurrenceChoice(
+                          selected: !_sameWeekday,
+                          icon: Icons.event_repeat_rounded,
+                          title: 'Same Date',
+                          subtitle:
+                              'Monthly on the ${widget.startDate.day}${_ordinalSuffix(widget.startDate.day)}',
+                          onTap: () => setState(() => _sameWeekday = false),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Repeat Until',
+                          style: TextStyle(
+                            fontFamily: 'Poppins',
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.only(left: 10, right: 4),
+                        decoration: BoxDecoration(
+                          color: AppColors.background,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: DropdownButton<_RepeatEnd>(
+                          value: _repeatEnd,
+                          underline: const SizedBox.shrink(),
+                          borderRadius: BorderRadius.circular(14),
+                          isDense: true,
+                          items: const [
+                            DropdownMenuItem(
+                              value: _RepeatEnd.nextWeek,
+                              child: Text('Next Week'),
+                            ),
+                            DropdownMenuItem(
+                              value: _RepeatEnd.nextMonth,
+                              child: Text('Next Month'),
+                            ),
+                            DropdownMenuItem(
+                              value: _RepeatEnd.nextYear,
+                              child: Text('Next Year'),
+                            ),
+                            DropdownMenuItem(
+                              value: _RepeatEnd.custom,
+                              child: Text('Custom Date'),
+                            ),
+                          ],
+                          onChanged: (value) async {
+                            if (value == null) return;
+                            setState(() => _repeatEnd = value);
+                            if (value == _RepeatEnd.custom) {
+                              await _pickCustomEnd();
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_repeatEnd == _RepeatEnd.custom)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: _pickCustomEnd,
+                        icon: const Icon(Icons.event_outlined, size: 17),
+                        label: Text(DateFormat('d MMM yyyy').format(_endDate)),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.surfaceDark,
+                        foregroundColor: AppColors.surface,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: const StadiumBorder(),
+                        textStyle: const TextStyle(
+                          fontFamily: 'Poppins',
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                      onPressed:
+                          _repeatEnd == _RepeatEnd.custom && _customEnd == null
+                          ? null
+                          : () => Navigator.of(context).pop(
+                              _RecurrenceSelection(
+                                sameWeekday: _sameWeekday,
+                                repeatUntil: _endDate,
+                              ),
+                            ),
+                      child: const Text('Save Recurrence'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RecurrenceChoice extends StatelessWidget {
+  const _RecurrenceChoice({
+    required this.selected,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final bool selected;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: selected ? AppColors.accentSoft : AppColors.background,
+    borderRadius: BorderRadius.circular(16),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        child: Column(
+          children: [
+            Icon(icon, color: AppColors.accent, size: 21),
+            const SizedBox(height: 6),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Poppins',
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Poppins',
+                fontSize: 9,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+DateTime _addCalendarMonths(DateTime date, int count) {
+  final index = date.year * 12 + date.month - 1 + count;
+  final year = index ~/ 12;
+  final month = index % 12 + 1;
+  final lastDay = DateTime(year, month + 1, 0).day;
+  return DateTime(year, month, date.day.clamp(1, lastDay));
+}
+
+String _ordinalSuffix(int day) {
+  if (day >= 11 && day <= 13) return 'th';
+  return switch (day % 10) {
+    1 => 'st',
+    2 => 'nd',
+    3 => 'rd',
+    _ => 'th',
+  };
 }
 
 class _PlannerShareOption extends StatelessWidget {
