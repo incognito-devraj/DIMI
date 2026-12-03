@@ -103,6 +103,9 @@ class _CircleOtherProfileScreenState
       } else {
         await repo.removeFriend(id);
       }
+      ref.invalidate(circleFriendsProvider);
+      ref.invalidate(circleRequestsProvider(false));
+      ref.invalidate(circleRequestsProvider(true));
       if (mounted) {
         setState(() {
           _circleState = switch (state) {
@@ -241,7 +244,7 @@ class _CircleOtherProfileScreenState
                       ),
                     ),
                   if (state == 'friend')
-                    TextButton.icon(
+                    FilledButton.icon(
                       onPressed: _busy ? null : _act,
                       icon: _busy
                           ? const SizedBox(
@@ -251,8 +254,10 @@ class _CircleOtherProfileScreenState
                             )
                           : const Icon(Icons.person_remove_outlined, size: 17),
                       label: const Text('Remove from Circle'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: AppColors.danger,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.danger,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(48),
                         visualDensity: VisualDensity.compact,
                       ),
                     )
@@ -265,7 +270,8 @@ class _CircleOtherProfileScreenState
                             ? AppColors.success
                             : state == 'requested'
                             ? AppColors.textSecondary
-                            : AppColors.accent,
+                            : AppColors.success,
+                        foregroundColor: Colors.white,
                       ),
                       child: _busy
                           ? const SizedBox(

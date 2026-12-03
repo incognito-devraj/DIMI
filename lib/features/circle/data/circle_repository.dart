@@ -1361,6 +1361,14 @@ class CircleRepository {
             (rows) => rows,
             onError: (Object _) => null,
           );
+      final yearlyAcrFuture =
+          _rpcList('circle_get_year_acr', {
+            'start_day': isoDay(DateTime(now.year, 1, 1)),
+            'end_day': isoDay(today),
+          }).then<List<Map<String, dynamic>>?>(
+            (rows) => rows,
+            onError: (Object _) => null,
+          );
       final remote = await _rpcList('circle_get_feed', {
         'start_day': isoDay(today.subtract(const Duration(days: 365))),
         'end_day': isoDay(today),
@@ -1370,6 +1378,17 @@ class CircleRepository {
       }
       final friends = await friendsFuture;
       final plannerTasks = await plannerTasksFuture;
+      final yearlyAcrRows = await yearlyAcrFuture;
+      if (yearlyAcrRows != null) {
+        final acrByUser = <String, dynamic>{
+          for (final row in yearlyAcrRows)
+            if (row['user_id'] != null)
+              row['user_id'].toString(): row['average_completion_rate'],
+        };
+        for (final row in remote) {
+          row['yearly_acr'] = acrByUser[row['user_id']?.toString()];
+        }
+      }
       await db.transaction(() async {
         await _execute(
           'DELETE FROM circle_summaries WHERE local_account_id=?',

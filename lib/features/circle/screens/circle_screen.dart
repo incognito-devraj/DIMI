@@ -6,12 +6,10 @@ import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/motion/dimi_motion.dart';
-import '../../../data/database.dart';
 import '../../../providers/database_provider.dart';
 import '../../../services/sync_service.dart';
 import '../../../theme/app_theme.dart';
 import '../../../utils/time_format.dart';
-import '../../../providers/task_providers.dart';
 import '../../../providers/local_account_provider.dart';
 import '../../../providers/profile_providers.dart';
 import '../../../widgets/dimi_activity_heatmap.dart';
@@ -62,6 +60,14 @@ class _FeedUser {
   String? get userId => profile['user_id']?.toString();
 }
 
+int? _feedActivityTimestamp(dynamic value) {
+  if (value is DateTime) return value.millisecondsSinceEpoch;
+  if (value is num) return value.toInt();
+  return value == null
+      ? null
+      : DateTime.tryParse(value.toString())?.millisecondsSinceEpoch;
+}
+
 List<_FeedUser> _groupFeedRows(List<Map<String, dynamic>> rows) {
   final byUser = <String, _FeedUser>{};
   for (final row in rows) {
@@ -72,18 +78,19 @@ List<_FeedUser> _groupFeedRows(List<Map<String, dynamic>> rows) {
       byUser[id] = _FeedUser(profile: row, allRows: [row]);
     } else {
       existing.allRows.add(row);
-      final existingAt = existing.profile['activity_at'] as String?;
-      final rowAt = row['activity_at'] as String?;
-      if (rowAt != null &&
-          (existingAt == null || rowAt.compareTo(existingAt) > 0)) {
+      final existingAt = _feedActivityTimestamp(
+        existing.profile['activity_at'],
+      );
+      final rowAt = _feedActivityTimestamp(row['activity_at']);
+      if (rowAt != null && (existingAt == null || rowAt > existingAt)) {
         byUser[id] = _FeedUser(profile: row, allRows: existing.allRows);
       }
     }
   }
   final users = byUser.values.toList();
   users.sort((a, b) {
-    final ta = a.profile['activity_at'] as String?;
-    final tb = b.profile['activity_at'] as String?;
+    final ta = _feedActivityTimestamp(a.profile['activity_at']);
+    final tb = _feedActivityTimestamp(b.profile['activity_at']);
     if (ta == null && tb == null) return 0;
     if (ta == null) return 1;
     if (tb == null) return -1;
@@ -123,6 +130,9 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
   int _inlineSearchGeneration = 0;
   int? _lastAccountId;
   int _feedGeneration = 0;
+  final PageController _circlePages = PageController();
+  int _selectedCircleTab = 0;
+  String _feedSearchQuery = '';
 
   @override
   bool get wantKeepAlive => true;
@@ -173,6 +183,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
     _searchDebounce?.cancel();
     _inlineSearchController.dispose();
     _inlineSearchFocus.dispose();
+    _circlePages.dispose();
     super.dispose();
   }
 
@@ -243,6 +254,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
     _loadOperation = null;
     // Invalidate the profile provider so the new account's data loads fresh.
     ref.invalidate(circleMyProfileProvider);
+    ref.invalidate(circleFriendsProvider);
     setState(() => _feedState = _FeedLoading());
     _loadFeed();
   }
@@ -299,6 +311,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
         _inlineSearchOffline = false;
         _inlineSearchError = null;
         _inlineSearchResults = const [];
+        _feedSearchQuery = '';
       });
       return;
     }
@@ -312,6 +325,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
     _searchDebounce?.cancel();
     final generation = ++_inlineSearchGeneration;
     final query = value.trim().replaceFirst(RegExp(r'^@'), '').toLowerCase();
+    setState(() => _feedSearchQuery = query);
     if (query.length < 4) {
       setState(() {
         _inlineSearching = false;
@@ -577,6 +591,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
           _inlineSearchOffline = false;
           _inlineSearchError = null;
           _inlineSearchResults = const [];
+          _feedSearchQuery = '';
         });
       }
     });
@@ -590,6 +605,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
 
     final homeProfilePhoto = ref.watch(profileProvider).valueOrNull?.photoPath;
     final pendingRequests = ref.watch(circleRequestsProvider(false));
+    final circleFriends = ref.watch(circleFriendsProvider);
     final unreadCircleNotifications = ref.watch(circleUnreadCountProvider);
     // Use the same local profile photo source as Home so the header avatar
     // remains identical when switching between the two tabs.
@@ -621,45 +637,37 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                   searchFocusNode: _inlineSearchFocus,
                   onSearchChanged: _onInlineSearchChanged,
                 ),
-                Expanded(
-                  child: RefreshIndicator(
-                    color: AppColors.accent,
-                    onRefresh: _refreshCircleAndRetrySync,
-                    child: ScrollConfiguration(
-                      behavior: const MaterialScrollBehavior().copyWith(
-                        overscroll: false,
-                      ),
-                      child: CustomScrollView(
-                        physics: const AlwaysScrollableScrollPhysics(
-                          parent: ClampingScrollPhysics(),
-                        ),
-                        slivers: [
-                          // â”€â”€ Search bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-                          SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                            sliver: SliverToBoxAdapter(
-                              child: _LeaderboardCard(
-                                users: _leaderboardUsers(),
-                              ),
-                            ),
-                          ),
-                          SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                            sliver: SliverToBoxAdapter(
-                              child: _MyActivityCard(repo: _repo),
-                            ),
-                          ),
-                          _buildFeedSliver(),
-                          const SliverToBoxAdapter(child: SizedBox(height: 24)),
-                        ],
-                      ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: PillSegmentedControl(
+                    options: const ['Feed', 'Leaderboard', 'Friends'],
+                    selected: _selectedCircleTab,
+                    pageController: _circlePages,
+                    onSelected: (index) => _circlePages.animateToPage(
+                      index,
+                      duration: DimiMotion.smooth,
+                      curve: DimiMotion.transitionCurve,
                     ),
+                  ),
+                ),
+                Expanded(
+                  child: PillTabContent(
+                    controller: _circlePages,
+                    onPageChanged: (index) {
+                      if (_selectedCircleTab == index) return;
+                      setState(() => _selectedCircleTab = index);
+                    },
+                    children: [
+                      _buildCircleFeedPage(),
+                      _buildLeaderboardPage(),
+                      _buildFriendsPage(circleFriends),
+                    ],
                   ),
                 ),
               ],
             ),
             if (_searchExpanded &&
-                _inlineSearchController.text.trim().length >= 4)
+                _inlineSearchController.text.trim().isNotEmpty)
               Positioned(
                 top: 72,
                 left: 16,
@@ -667,6 +675,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                 child: _InlineSearchResultsPanel(
                   query: _inlineSearchController.text,
                   results: _inlineSearchResults,
+                  feedMatches: _matchingFeedUsers(),
                   searching: _inlineSearching,
                   offline: _inlineSearchOffline,
                   error: _inlineSearchError,
@@ -674,6 +683,10 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                   onRetry: () =>
                       _onInlineSearchChanged(_inlineSearchController.text),
                   onOpenProfile: _openInlineProfile,
+                  onOpenFeedProfile: (user) => context.push(
+                    '/circle/profile',
+                    extra: {...user.profile, 'circle_state': 'friend'},
+                  ),
                   onAction: _actOnInlineSearchResult,
                 ),
               ),
@@ -690,13 +703,150 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
       _ => const <_FeedUser>[],
     };
     final ranked =
-        users.where((user) => _isTruthy(user.profile['share_streak'])).toList()
-          ..sort(
-            (a, b) => (b.profile['streak_days'] as int? ?? 0).compareTo(
+        users
+            .where((user) => _isTruthy(user.profile['share_progress']))
+            .toList()
+          ..sort((a, b) {
+            final points = _leaderboardPoints(b)
+                .compareTo(_leaderboardPoints(a));
+            if (points != 0) return points;
+            return (b.profile['streak_days'] as int? ?? 0).compareTo(
               a.profile['streak_days'] as int? ?? 0,
-            ),
+            );
+          });
+    return ranked;
+  }
+
+  int _leaderboardPoints(_FeedUser user) => user.allRows.fold<int>(
+    0,
+    (sum, row) => sum + ((row['completed_tasks'] as num?)?.toInt() ?? 0),
+  );
+
+  List<_FeedUser> _matchingFeedUsers() {
+    final query = _feedSearchQuery;
+    if (query.isEmpty) return const [];
+    final users = switch (_feedState) {
+      _FeedReady(:final users) => users,
+      _FeedError(:final cachedUsers) => cachedUsers,
+      _ => const <_FeedUser>[],
+    };
+    return users
+        .where((user) {
+          final name =
+              user.profile['display_name']?.toString().toLowerCase() ?? '';
+          final username =
+              user.profile['username']?.toString().toLowerCase() ?? '';
+          return name.contains(query) || username.contains(query);
+        })
+        .take(4)
+        .toList();
+  }
+
+  List<_FeedUser> _filterFeedUsers(List<_FeedUser> users) {
+    final query = _feedSearchQuery;
+    if (query.isEmpty) return users;
+    return users.where((user) {
+      final name = user.profile['display_name']?.toString().toLowerCase() ?? '';
+      final username = user.profile['username']?.toString().toLowerCase() ?? '';
+      return name.contains(query) || username.contains(query);
+    }).toList();
+  }
+
+  Widget _buildCircleFeedPage() => RefreshIndicator(
+    color: AppColors.accent,
+    onRefresh: _refreshCircleAndRetrySync,
+    child: ScrollConfiguration(
+      behavior: const MaterialScrollBehavior().copyWith(overscroll: false),
+      child: CustomScrollView(
+        key: const PageStorageKey('circle-feed-page'),
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: ClampingScrollPhysics(),
+        ),
+        slivers: [
+          _buildFeedSliver(),
+          const SliverToBoxAdapter(child: SizedBox(height: 24)),
+        ],
+      ),
+    ),
+  );
+
+  Widget _buildLeaderboardPage() => ListView(
+    key: const PageStorageKey('circle-leaderboard-page'),
+    physics: const AlwaysScrollableScrollPhysics(
+      parent: ClampingScrollPhysics(),
+    ),
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+    children: [
+      _LeaderboardCard(
+        users: _leaderboardUsers(),
+        pointsOf: _leaderboardPoints,
+      ),
+    ],
+  );
+
+  Widget _buildFriendsPage(AsyncValue<List<Map<String, dynamic>>> friends) {
+    return friends.when(
+      loading: () => const Center(
+        child: CircularProgressIndicator(color: AppColors.accent),
+      ),
+      error: (_, _) => Center(
+        child: TextButton.icon(
+          onPressed: () => ref.invalidate(circleFriendsProvider),
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('Could not load friends. Retry'),
+        ),
+      ),
+      data: (rows) {
+        final sorted = [...rows]
+          ..sort((a, b) {
+            String name(Map<String, dynamic> row) {
+              final display = row['display_name']?.toString().trim() ?? '';
+              final username = row['username']?.toString().trim() ?? '';
+              return (display.isNotEmpty ? display : username).toLowerCase();
+            }
+
+            return name(a).compareTo(name(b));
+          });
+        if (sorted.isEmpty) {
+          return ListView(
+            key: const PageStorageKey('circle-friends-page'),
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(24),
+            children: const [
+              SizedBox(height: 70),
+              Icon(
+                Icons.people_outline_rounded,
+                size: 42,
+                color: AppColors.textSecondary,
+              ),
+              SizedBox(height: 12),
+              Center(
+                child: Text(
+                  'Your friends will appear here.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
           );
-    return ranked.take(3).toList();
+        }
+        return ListView.separated(
+          key: const PageStorageKey('circle-friends-page'),
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: ClampingScrollPhysics(),
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          itemCount: sorted.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          itemBuilder: (context, index) => _CircleFriendRow(
+            profile: sorted[index],
+            onTap: () => context.push(
+              '/circle/profile',
+              extra: {...sorted[index], 'circle_state': 'friend'},
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildFeedSliver() {
@@ -710,7 +860,8 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
     }
 
     if (state is _FeedError) {
-      if (state.cachedUsers.isNotEmpty) {
+      final visibleUsers = _filterFeedUsers(state.cachedUsers);
+      if (visibleUsers.isNotEmpty) {
         return SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
           sliver: SliverList(
@@ -724,7 +875,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                   ),
                 );
               }
-              final user = state.cachedUsers[i - 1];
+              final user = visibleUsers[i - 1];
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: _FriendCard(
@@ -734,7 +885,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                   onRemoved: _clearAndReload,
                 ),
               );
-            }, childCount: 1 + state.cachedUsers.length),
+            }, childCount: 1 + visibleUsers.length),
           ),
         );
       }
@@ -747,7 +898,8 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
     }
 
     if (state is _FeedReady) {
-      if (state.users.isEmpty) {
+      final visibleUsers = _filterFeedUsers(state.users);
+      if (visibleUsers.isEmpty) {
         return const SliverPadding(
           padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
           sliver: SliverToBoxAdapter(child: _FeedEmptyState()),
@@ -757,7 +909,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
         sliver: SliverList(
           delegate: SliverChildBuilderDelegate((ctx, i) {
-            final user = state.users[i];
+            final user = visibleUsers[i];
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: _FriendCard(
@@ -767,7 +919,7 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
                 onRemoved: _clearAndReload,
               ),
             );
-          }, childCount: state.users.length),
+          }, childCount: visibleUsers.length),
         ),
       );
     }
@@ -846,7 +998,7 @@ class _CircleHeader extends StatelessWidget {
                         textInputAction: TextInputAction.search,
                         style: const TextStyle(fontSize: 14),
                         decoration: InputDecoration(
-                          hintText: '@username · 4+ chars',
+                          hintText: 'Find in feed or search accounts',
                           hintStyle: const TextStyle(fontSize: 13),
                           prefixIcon: const Icon(
                             Icons.search_rounded,
@@ -1017,96 +1169,362 @@ class _CircleHeader extends StatelessWidget {
 // â”€â”€ My Activity Card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class _LeaderboardCard extends StatelessWidget {
-  const _LeaderboardCard({required this.users});
+  const _LeaderboardCard({required this.users, required this.pointsOf});
   final List<_FeedUser> users;
+  final int Function(_FeedUser) pointsOf;
 
   @override
   Widget build(BuildContext context) {
+    final podium = users.length >= 3
+        ? <int>[1, 0, 2]
+        : List<int>.generate(users.length, (index) => index);
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
       decoration: _cardDecoration(),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(
                 Icons.emoji_events_rounded,
                 color: AppColors.accent,
-                size: 20,
+                size: 22,
               ),
-              SizedBox(width: 8),
-              Text(
-                'Leaderboard',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-              Spacer(),
-              Text(
-                'Top streaks in your Circle',
-                style: TextStyle(fontSize: 10, color: AppColors.textSecondary),
+              SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Leaderboard',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      'Ranked by completed tasks',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
           if (users.isEmpty)
             const Padding(
-              padding: EdgeInsets.symmetric(vertical: 18),
-              child: Center(
-                child: Text(
-                  'Your Circle streaks will appear here.',
-                  style: TextStyle(color: AppColors.textSecondary),
-                ),
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Text(
+                'Shared progress will appear here.',
+                style: TextStyle(color: AppColors.textSecondary),
               ),
             )
-          else
-            Padding(
-              padding: const EdgeInsets.only(top: 16),
+          else ...[
+            const SizedBox(height: 18),
+            SizedBox(
+              height: 232,
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  for (var i = 0; i < users.length; i++)
+                  for (final index in podium)
                     Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () => context.push(
-                          '/circle/profile',
-                          extra: users[i].profile,
-                        ),
-                        child: Column(
-                          children: [
-                            _Avatar(
-                              url: users[i].profile['avatar_url'] as String?,
-                              radius: 23,
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              users[i].profile['display_name']
-                                          ?.toString()
-                                          .trim()
-                                          .isNotEmpty ==
-                                      true
-                                  ? users[i].profile['display_name'].toString()
-                                  : '@${users[i].profile['username'] ?? ''}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              '🔥 ${users[i].profile['streak_days'] ?? 0} days',
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
+                      child: _LeaderboardPodiumSlot(
+                        user: users[index],
+                        rank: index + 1,
+                        points: pointsOf(users[index]),
+                        height: index == 0
+                            ? 64
+                            : index == 1
+                            ? 48
+                            : 36,
                       ),
                     ),
                 ],
               ),
             ),
+            if (users.length > 3) ...[
+              const SizedBox(height: 12),
+              for (var index = 3; index < users.length; index++)
+                _LeaderboardRankRow(
+                  user: users[index],
+                  rank: index + 1,
+                  points: pointsOf(users[index]),
+                ),
+            ],
+          ],
         ],
+      ),
+    );
+  }
+}
+
+class _LeaderboardPodiumSlot extends StatelessWidget {
+  const _LeaderboardPodiumSlot({
+    required this.user,
+    required this.rank,
+    required this.points,
+    required this.height,
+  });
+  final _FeedUser user;
+  final int rank;
+  final int points;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = user.profile;
+    final name = profile['display_name']?.toString().trim().isNotEmpty == true
+        ? profile['display_name'].toString().trim()
+        : '@${profile['username'] ?? ''}';
+    final color = rank == 1
+        ? AppColors.accent
+        : rank == 2
+        ? const Color(0xFF9AA3AE)
+        : const Color(0xFFB9794C);
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () => context.push(
+        '/circle/profile',
+        extra: {...profile, 'circle_state': 'friend'},
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          if (rank == 1)
+            const Icon(
+              Icons.workspace_premium_rounded,
+              color: AppColors.accent,
+              size: 24,
+            ),
+          Stack(
+            alignment: Alignment.bottomCenter,
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: color, width: 3),
+                ),
+                child: _Avatar(
+                  url: profile['avatar_url'] as String?,
+                  radius: rank == 1 ? 34 : 29,
+                ),
+              ),
+              Positioned(
+                bottom: -11,
+                child: CircleAvatar(
+                  radius: 14,
+                  backgroundColor: color,
+                  child: Text(
+                    '$rank',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 15),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              name,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                height: 1.1,
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.local_fire_department_rounded,
+                size: 14,
+                color: AppColors.accent,
+              ),
+              const SizedBox(width: 2),
+              Text(
+                '${profile['streak_days'] ?? 0} days',
+                style: const TextStyle(
+                  fontSize: 10,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            height: height,
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: .13),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(16),
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              '$points pts',
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LeaderboardRankRow extends StatelessWidget {
+  const _LeaderboardRankRow({
+    required this.user,
+    required this.rank,
+    required this.points,
+  });
+  final _FeedUser user;
+  final int rank;
+  final int points;
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = user.profile;
+    final name = profile['display_name']?.toString().trim().isNotEmpty == true
+        ? profile['display_name'].toString().trim()
+        : '@${profile['username'] ?? ''}';
+    return Column(
+      children: [
+        if (rank > 4) const Divider(height: 1, indent: 54),
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 2),
+          leading: SizedBox(
+            width: 34,
+            child: Text(
+              '$rank',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+          title: Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          subtitle: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.local_fire_department_rounded,
+                size: 16,
+                color: AppColors.accent,
+              ),
+              const SizedBox(width: 3),
+              Text('${profile['streak_days'] ?? 0} days'),
+            ],
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.accentSoft,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Text(
+                  '$points pts',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              _Avatar(url: profile['avatar_url'] as String?, radius: 22),
+            ],
+          ),
+          onTap: () => context.push(
+            '/circle/profile',
+            extra: {...profile, 'circle_state': 'friend'},
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CircleFriendRow extends StatelessWidget {
+  const _CircleFriendRow({required this.profile, required this.onTap});
+  final Map<String, dynamic> profile;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final display = profile['display_name']?.toString().trim() ?? '';
+    final username = profile['username']?.toString().trim() ?? '';
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: _cardDecoration(),
+          child: Row(
+            children: [
+              _Avatar(url: profile['avatar_url'] as String?, radius: 24),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      display.isNotEmpty
+                          ? display
+                          : (username.isNotEmpty ? username : 'Circle member'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    if (username.isNotEmpty)
+                      Text(
+                        '@$username',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: AppColors.textSecondary,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1116,23 +1534,27 @@ class _InlineSearchResultsPanel extends StatelessWidget {
   const _InlineSearchResultsPanel({
     required this.query,
     required this.results,
+    required this.feedMatches,
     required this.searching,
     required this.offline,
     required this.error,
     required this.actionInProgress,
     required this.onRetry,
     required this.onOpenProfile,
+    required this.onOpenFeedProfile,
     required this.onAction,
   });
 
   final String query;
   final List<Map<String, dynamic>> results;
+  final List<_FeedUser> feedMatches;
   final bool searching;
   final bool offline;
   final String? error;
   final Set<String> actionInProgress;
   final VoidCallback onRetry;
   final ValueChanged<Map<String, dynamic>> onOpenProfile;
+  final ValueChanged<_FeedUser> onOpenFeedProfile;
   final ValueChanged<Map<String, dynamic>> onAction;
 
   @override
@@ -1146,6 +1568,43 @@ class _InlineSearchResultsPanel extends StatelessWidget {
       children: [
         if (searching)
           const LinearProgressIndicator(minHeight: 2, color: AppColors.accent),
+        if (feedMatches.isNotEmpty) ...[
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'IN YOUR FEED',
+                style: TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: .7,
+                ),
+              ),
+            ),
+          ),
+          for (final user in feedMatches)
+            ListTile(
+              dense: true,
+              leading: _Avatar(
+                url: user.profile['avatar_url'] as String?,
+                radius: 19,
+              ),
+              title: Text(
+                user.profile['display_name']?.toString().trim().isNotEmpty ==
+                        true
+                    ? user.profile['display_name'].toString()
+                    : '@${user.profile['username'] ?? ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text('@${user.profile['username'] ?? ''}'),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: () => onOpenFeedProfile(user),
+            ),
+          if (results.isNotEmpty) const Divider(height: 1),
+        ],
         ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 250),
           child: results.isNotEmpty
@@ -1193,14 +1652,14 @@ class _InlineSearchResultsPanel extends StatelessWidget {
                           foregroundColor: switch (status) {
                             'friend' => AppColors.textSecondary,
                             'received' => AppColors.success,
-                            _ => AppColors.textPrimary,
+                            _ => AppColors.success,
                           },
                           backgroundColor: switch (status) {
                             'friend' => AppColors.accentSoft,
                             'received' => AppColors.success.withValues(
                               alpha: .12,
                             ),
-                            _ => AppColors.accent.withValues(alpha: .14),
+                            _ => AppColors.success.withValues(alpha: .12),
                           },
                           side: BorderSide(
                             color: switch (status) {
@@ -1208,7 +1667,7 @@ class _InlineSearchResultsPanel extends StatelessWidget {
                               'received' => AppColors.success.withValues(
                                 alpha: .3,
                               ),
-                              _ => AppColors.accent.withValues(alpha: .3),
+                              _ => AppColors.success.withValues(alpha: .3),
                             },
                           ),
                           shape: const StadiumBorder(),
@@ -1228,6 +1687,8 @@ class _InlineSearchResultsPanel extends StatelessWidget {
                     );
                   },
                 )
+              : feedMatches.isNotEmpty && !searching && error == null
+              ? const SizedBox.shrink()
               : Padding(
                   padding: const EdgeInsets.all(16),
                   child: Column(
@@ -1240,6 +1701,12 @@ class _InlineSearchResultsPanel extends StatelessWidget {
                             ? 'Could not complete the search.'
                             : offline
                             ? 'Offline — no saved matches for this username.'
+                            : query
+                                      .trim()
+                                      .replaceFirst(RegExp(r'^@'), '')
+                                      .length <
+                                  4
+                            ? 'Type 4+ characters to search accounts.'
                             : 'No people found for “$query”.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: AppColors.textSecondary),
@@ -1256,394 +1723,6 @@ class _InlineSearchResultsPanel extends StatelessWidget {
       ],
     ),
   );
-}
-
-class _MyActivityCard extends ConsumerWidget {
-  const _MyActivityCard({required this.repo});
-  final CircleRepository repo;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    // Watch activeAccountIdProvider so this widget rebuilds on account switch.
-    ref.watch(activeAccountIdProvider);
-
-    final profileAsync = ref.watch(circleMyProfileProvider);
-    final now = DateTime.now();
-    final todayAsync = ref.watch(
-      tasksForDateProvider(DateTime(now.year, now.month, now.day)),
-    );
-    final streak = ref.watch(circleCurrentStreakProvider);
-
-    // Priority: local Circle profile row > Supabase auth metadata.
-    // Never show stale account data: if the profile hasn't loaded yet,
-    // show a loading placeholder rather than the previous account's data.
-    final localProfile = profileAsync.valueOrNull;
-    final authProfile = repo.signedInFeedProfile();
-
-    // If profile is loading and we have no data yet, show placeholder.
-    final isLoading = profileAsync.isLoading && localProfile == null;
-
-    final displayName = localProfile != null
-        ? (localProfile['display_name'] as String?)?.trim()
-        : (authProfile['display_name'] as String?)?.trim();
-    final username = localProfile != null
-        ? (localProfile['username'] as String?)?.trim() ?? ''
-        : (authProfile['username'] as String?)?.trim() ?? '';
-    final avatarUrl = localProfile != null
-        ? (localProfile['avatar_url'] as String?)
-        : (authProfile['avatar_url'] as String?);
-    final name = (displayName == null || displayName.isEmpty)
-        ? (username.isEmpty ? 'You' : username)
-        : displayName;
-
-    return Container(
-      decoration: _cardDecoration(),
-      padding: const EdgeInsets.fromLTRB(15, 15, 15, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // â”€â”€ User row â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-          Row(
-            children: [
-              isLoading
-                  ? _AvatarShimmer(radius: 23)
-                  : _Avatar(url: avatarUrl, radius: 23),
-              const SizedBox(width: 11),
-              Expanded(
-                child: isLoading
-                    ? const _TextShimmer()
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            username.isEmpty ? 'your activity' : '@$username',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-              if (!isLoading) ...[
-                const SizedBox(width: 8),
-                _StreakBadge(streak: streak),
-              ],
-            ],
-          ),
-
-          const SizedBox(height: 14),
-
-          // â”€â”€ Today's Tasks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-          Row(
-            children: const [
-              Icon(
-                Icons.calendar_today_rounded,
-                size: 16,
-                color: AppColors.textSecondary,
-              ),
-              SizedBox(width: 7),
-              Text(
-                "Today's Tasks",
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-
-          todayAsync.when(
-            loading: () => const _TasksShimmer(),
-            error: (e, st) => const Text(
-              "Today's tasks couldn't load.",
-              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-            ),
-            data: (tasks) {
-              final sorted = [...tasks]
-                ..sort((a, b) {
-                  if (a.isCompleted != b.isCompleted) {
-                    return a.isCompleted ? 1 : -1;
-                  }
-                  return (a.dueTime ?? '99:99').compareTo(b.dueTime ?? '99:99');
-                });
-              return _PlannerTasksSection(tasks: sorted);
-            },
-          ),
-
-          const SizedBox(height: 14),
-
-          // â”€â”€ Activity Heatmap â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-          const _HeatmapSection(),
-        ],
-      ),
-    );
-  }
-}
-
-// â”€â”€ Planner Tasks Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-class _PlannerTasksSection extends StatelessWidget {
-  const _PlannerTasksSection({required this.tasks});
-  final List<Task> tasks;
-
-  @override
-  Widget build(BuildContext context) {
-    final completed = tasks.where((t) => t.isCompleted).length;
-    final total = tasks.length;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (total > 0)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.check_circle_rounded,
-                  size: 15,
-                  color: AppColors.success,
-                ),
-                const SizedBox(width: 5),
-                Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: '$completed/$total',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.accent,
-                        ),
-                      ),
-                      const TextSpan(
-                        text: ' completed',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        if (tasks.isEmpty)
-          const Text(
-            'No tasks scheduled today.',
-            style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
-          )
-        else
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final task in tasks.take(5))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: _TaskRow(task: task),
-                ),
-              if (tasks.length > 5)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    '+${tasks.length - 5} more tasks',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-      ],
-    );
-  }
-}
-
-class _TaskRow extends StatelessWidget {
-  const _TaskRow({required this.task});
-  final Task task;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: AppColors.background,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            task.isCompleted
-                ? Icons.check_circle_rounded
-                : Icons.radio_button_unchecked_rounded,
-            size: 18,
-            color: task.isCompleted
-                ? AppColors.success
-                : AppColors.textSecondary,
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              task.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                color: task.isCompleted
-                    ? AppColors.textSecondary
-                    : AppColors.textPrimary,
-                decoration: task.isCompleted
-                    ? TextDecoration.lineThrough
-                    : null,
-                decorationColor: AppColors.textSecondary,
-              ),
-            ),
-          ),
-          if (task.dueTime != null) ...[
-            const SizedBox(width: 8),
-            Text(
-              formatTime12Hour(task.dueTime),
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppColors.textSecondary,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-// â”€â”€ Heatmap Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-class _HeatmapSection extends ConsumerStatefulWidget {
-  const _HeatmapSection();
-
-  @override
-  ConsumerState<_HeatmapSection> createState() => _HeatmapSectionState();
-}
-
-class _HeatmapSectionState extends ConsumerState<_HeatmapSection> {
-  final _scrollCtrl = ScrollController();
-
-  @override
-  void dispose() {
-    _scrollCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final heatmapAsync = ref.watch(plannerHeatmapProvider);
-    final tasks = heatmapAsync.valueOrNull ?? const [];
-    final year = DateTime.now().year;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const Icon(
-              Icons.bar_chart_rounded,
-              size: 16,
-              color: AppColors.textSecondary,
-            ),
-            const SizedBox(width: 7),
-            const Text(
-              'Activity Heatmap',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            Text(
-              ' · $year',
-              style: const TextStyle(
-                fontSize: 13,
-                color: AppColors.textSecondary,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        DimiActivityHeatmap(
-          tasks: tasks,
-          title: '',
-          subtitle: '',
-          showCard: false,
-          compact: false,
-          year: year,
-        ),
-      ],
-    );
-  }
-}
-
-/// Wraps a heatmap and auto-scrolls to the current month on first render.
-/// The heatmap widget uses `reverse: false` when `year` is set, so it lays
-/// out Janâ†’Dec left-to-right. We scroll to the right end to show today.
-class _ScrollToCurrentHeatmap extends StatefulWidget {
-  const _ScrollToCurrentHeatmap({required this.child});
-  final Widget child;
-
-  @override
-  State<_ScrollToCurrentHeatmap> createState() =>
-      _ScrollToCurrentHeatmapState();
-}
-
-class _ScrollToCurrentHeatmapState extends State<_ScrollToCurrentHeatmap> {
-  final _ctrl = ScrollController();
-  bool _scrolled = false;
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  void _scrollToEnd() {
-    if (_scrolled || !_ctrl.hasClients) return;
-    if (_ctrl.position.maxScrollExtent > 0) {
-      _scrolled = true;
-      _ctrl.jumpTo(_ctrl.position.maxScrollExtent);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: (n) {
-        _scrollToEnd();
-        return false;
-      },
-      child: SingleChildScrollView(
-        controller: _ctrl,
-        scrollDirection: Axis.horizontal,
-        child: widget.child,
-      ),
-    );
-  }
 }
 
 Map<DateTime, int> _buildActivityLevels(
@@ -1663,6 +1742,38 @@ Map<DateTime, int> _buildActivityLevels(
         .clamp(0, 5);
   }
   return result;
+}
+
+int? _averageCompletionRate(List<Map<String, dynamic>> rows, String userId) {
+  final currentYear = DateTime.now().year;
+  final dailyTotals = <DateTime, (int completed, int total)>{};
+  for (final row in rows) {
+    if (row['user_id']?.toString() != userId) continue;
+    final date = DateTime.tryParse(row['local_date']?.toString() ?? '');
+    if (date == null || date.year != currentYear) continue;
+    final completed = row['completed_tasks'];
+    final total = row['total_tasks'];
+    if (completed is! num || total is! num || total <= 0) continue;
+    dailyTotals[DateTime(date.year, date.month, date.day)] = (
+      completed.toInt(),
+      total.toInt(),
+    );
+  }
+  if (dailyTotals.isEmpty) return null;
+  final average = dailyTotals.values.fold<double>(
+    0,
+    (sum, counts) => sum + counts.$1 / counts.$2,
+  );
+  return (average * 100 / dailyTotals.length).round().clamp(0, 100);
+}
+
+int? _yearlyCompletionRate(
+  List<Map<String, dynamic>> rows,
+  String userId,
+  dynamic serverRate,
+) {
+  if (serverRate is num) return serverRate.round().clamp(0, 100);
+  return _averageCompletionRate(rows, userId);
 }
 
 int? _fullyCompletedStreakFromFeed(
@@ -1703,7 +1814,7 @@ int? _fullyCompletedStreakFromFeed(
   return streak;
 }
 
-// â”€â”€ Friend Card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Friend Card ──────────────────────────────────────────────────────────────
 
 class _FriendCard extends StatefulWidget {
   const _FriendCard({
@@ -1761,6 +1872,9 @@ class _FriendCardState extends State<_FriendCard> {
 
     final year = DateTime.now().year;
     final activityLevels = _buildActivityLevels(allRows, userId);
+    final averageCompletionRate = shareProgress
+        ? _yearlyCompletionRate(allRows, userId, row['yearly_acr'])
+        : null;
 
     return Container(
       decoration: _cardDecoration(),
@@ -1873,6 +1987,22 @@ class _FriendCardState extends State<_FriendCard> {
                   color: AppColors.textSecondary,
                 ),
               ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: AppColors.accentSoft,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  'ACR ${averageCompletionRate == null ? '—' : '$averageCompletionRate%'}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -1960,11 +2090,11 @@ class _SharedTodayTasksSectionState extends State<_SharedTodayTasksSection> {
     final completed = todayTasks
         .where((task) => _isTruthy(task['is_completed']))
         .length;
-    final pendingTasks = todayTasks
-        .where((task) => !_isTruthy(task['is_completed']))
-        .toList();
-    final visibleTasks = _expanded ? todayTasks : pendingTasks.take(5).toList();
-    final hasMoreTasks = pendingTasks.length > 5 || completed > 0;
+    const collapsedTaskCount = 10;
+    final visibleTasks = _expanded
+        ? todayTasks
+        : todayTasks.take(collapsedTaskCount).toList();
+    final hasMoreTasks = todayTasks.length > collapsedTaskCount;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2039,17 +2169,17 @@ class _SharedTodayTasksSectionState extends State<_SharedTodayTasksSection> {
           ),
         if (hasMoreTasks)
           Align(
-            alignment: Alignment.centerLeft,
+            alignment: Alignment.centerRight,
             child: TextButton(
               onPressed: () => setState(() => _expanded = !_expanded),
               style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 foregroundColor: AppColors.accent,
               ),
               child: Text(
-                _expanded ? 'Show Less' : 'Show More',
+                _expanded ? 'Show less' : 'Show more',
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -2208,6 +2338,13 @@ class _FriendProfileSheetState extends State<_FriendProfileSheet> {
               ) ??
               p['streak_days'] as int?
         : p['streak_days'] as int?;
+    final averageCompletionRate = _isTruthy(p['share_progress'])
+        ? _yearlyCompletionRate(
+            widget.allRows,
+            p['user_id']?.toString() ?? '',
+            widget.profile['yearly_acr'],
+          )
+        : null;
     return SafeArea(
       child: Container(
         constraints: BoxConstraints(
@@ -2261,6 +2398,39 @@ class _FriendProfileSheetState extends State<_FriendProfileSheet> {
                 showConnectionTick: false,
                 showLabels: false,
               ),
+              if (_isTruthy(p['share_progress'])) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.divider),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.donut_large_rounded,
+                        size: 17,
+                        color: AppColors.accent,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Yearly ACR  ${averageCompletionRate == null ? '—' : '$averageCompletionRate%'}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               // Remove from Circle
               if (_error != null) ...[
@@ -2722,69 +2892,6 @@ class _Avatar extends StatelessWidget {
               color: AppColors.accent,
             )
           : null,
-    );
-  }
-}
-
-class _AvatarShimmer extends StatelessWidget {
-  const _AvatarShimmer({required this.radius});
-  final double radius;
-
-  @override
-  Widget build(BuildContext context) {
-    return CircleAvatar(radius: radius, backgroundColor: AppColors.divider);
-  }
-}
-
-class _TextShimmer extends StatelessWidget {
-  const _TextShimmer();
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          height: 14,
-          width: 120,
-          decoration: BoxDecoration(
-            color: AppColors.divider,
-            borderRadius: BorderRadius.circular(7),
-          ),
-        ),
-        const SizedBox(height: 6),
-        Container(
-          height: 11,
-          width: 80,
-          decoration: BoxDecoration(
-            color: AppColors.divider,
-            borderRadius: BorderRadius.circular(5),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _TasksShimmer extends StatelessWidget {
-  const _TasksShimmer();
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: List.generate(
-        3,
-        (_) => Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Container(
-            height: 34,
-            decoration: BoxDecoration(
-              color: AppColors.divider,
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

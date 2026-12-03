@@ -370,15 +370,15 @@ class _UserTile extends StatelessWidget {
           ),
         );
       default:
-        btnBg = AppColors.accent.withValues(alpha: .1);
-        btnBorder = AppColors.accent.withValues(alpha: .4);
+        btnBg = AppColors.success.withValues(alpha: .1);
+        btnBorder = AppColors.success.withValues(alpha: .4);
         btnChild = Row(
           mainAxisSize: MainAxisSize.min,
           children: const [
             Icon(
               Icons.person_add_alt_1_rounded,
               size: 14,
-              color: AppColors.accent,
+              color: AppColors.success,
             ),
             SizedBox(width: 4),
             Text(
@@ -386,7 +386,7 @@ class _UserTile extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: AppColors.accent,
+                color: AppColors.success,
               ),
             ),
           ],
