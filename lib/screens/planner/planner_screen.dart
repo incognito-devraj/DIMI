@@ -24,6 +24,21 @@ import '../../widgets/dimi_action_dialog.dart';
 import '../../services/notification_service.dart';
 import '../../services/planner_share_service.dart';
 
+double _averageCompletionRateForTasks(Iterable<Task> tasks) {
+  final dailyRates = <DateTime, (int completed, int total)>{};
+  for (final task in tasks) {
+    final day = _dateOnly(task.dueDate);
+    final counts = dailyRates[day] ?? (0, 0);
+    dailyRates[day] = (counts.$1 + (task.isCompleted ? 1 : 0), counts.$2 + 1);
+  }
+  if (dailyRates.isEmpty) return 0;
+  final totalRate = dailyRates.values.fold<double>(
+    0,
+    (sum, counts) => sum + counts.$1 / counts.$2,
+  );
+  return totalRate / dailyRates.length;
+}
+
 const _kViews = ['Day', 'Week', 'Month'];
 
 // ─── Date helpers ─────────────────────────────────────────────────────────────
@@ -588,11 +603,6 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
                           _selected = d;
                           _rememberPlannerPosition();
                         });
-                        _pages.animateToPage(
-                          0,
-                          duration: DimiMotion.smooth,
-                          curve: DimiMotion.transitionCurve,
-                        );
                       },
                     ),
                     _PremiumMonthView(
@@ -880,127 +890,289 @@ class _WeekView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Get Mon–Sun of the week containing anchorDate
-    final mon = anchorDate.subtract(Duration(days: anchorDate.weekday - 1));
-    final days = List.generate(7, (i) => _dateOnly(mon.add(Duration(days: i))));
-
-    final plannerAsync = ref.watch(tasksForWeekProvider(_dateOnly(mon)));
-    final allTasks = plannerAsync.valueOrNull ?? const <Task>[];
-    // Group tasks by date
-    Map<DateTime, List<Task>> byDay = {};
-    for (final d in days) {
-      byDay[d] = allTasks.where((t) => _sameDay(t.dueDate, d)).toList()
-        ..sort(
-          (a, b) =>
-              _timeToMinutes(a.dueTime).compareTo(_timeToMinutes(b.dueTime)),
-        );
-    }
-
-    final today = _dateOnly(DateTime.now());
+    final monday = _dateOnly(
+      anchorDate.subtract(Duration(days: anchorDate.weekday - 1)),
+    );
+    final days = List.generate(
+      7,
+      (index) => _dateOnly(monday.add(Duration(days: index))),
+    );
+    final selectedDate = _dateOnly(anchorDate);
+    final plannerAsync = ref.watch(tasksForWeekProvider(monday));
+    final weekTasks = plannerAsync.valueOrNull ?? const <Task>[];
+    final allPlannerTasks =
+        ref.watch(allPlannerEntriesProvider).valueOrNull ?? weekTasks;
+    final tasksByDay = <DateTime, List<Task>>{
+      for (final day in days)
+        day: weekTasks.where((task) => _sameDay(task.dueDate, day)).toList()
+          ..sort(
+            (a, b) =>
+                _timeToMinutes(a.dueTime).compareTo(_timeToMinutes(b.dueTime)),
+          ),
+    };
+    final selectedTasks = tasksByDay[selectedDate] ?? const <Task>[];
+    final plannedDays = tasksByDay.values
+        .where((tasks) => tasks.isNotEmpty)
+        .length;
+    final average = _averageCompletionRateForTasks(weekTasks);
 
     return ListView(
       padding: EdgeInsets.fromLTRB(
         AppSpacing.screenHorizontal,
         0,
         AppSpacing.screenHorizontal,
-        fabVisible ? 96 : 0,
+        fabVisible ? 96 : 16,
       ),
-      children: days.map((d) {
-        final dayTasks = byDay[d] ?? [];
-        final isToday = d == today;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                onTap: () => onDayTap(d),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: isToday ? AppColors.accent : Colors.transparent,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Center(
-                        child: Text(
-                          DateFormat('d').format(d),
-                          style: TextStyle(
-                            fontFamily: 'Poppins',
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: isToday
-                                ? AppColors.surface
-                                : AppColors.textPrimary,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      DateFormat('EEE, d MMM').format(d),
-                      style: TextStyle(
-                        fontFamily: 'Poppins',
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: isToday
-                            ? AppColors.accent
-                            : AppColors.textSecondary,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (dayTasks.isNotEmpty)
-                      Text(
-                        '${dayTasks.where((t) => t.isCompleted).length}/${dayTasks.length}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontFamily: 'Poppins',
-                          fontSize: 11,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (dayTasks.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(left: 40, top: 4, bottom: 4),
-                  child: Text(
-                    'No tasks',
-                    style: TextStyle(
-                      fontFamily: 'Poppins',
-                      fontSize: 12,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Column(
-                    children: dayTasks
-                        .map(
-                          (t) => Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: _TaskTile(
-                              task: t,
-                              compact: true,
-                              tapToToggle: true,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                  ),
-                ),
-              const Divider(height: 1, color: AppColors.divider),
-            ],
-          ),
-        );
-      }).toList(),
+      children: [
+        _WeekDateStrip(
+          days: days,
+          tasksByDay: tasksByDay,
+          selectedDate: selectedDate,
+          onDayTap: onDayTap,
+        ),
+        const SizedBox(height: 12),
+        _SelectedWeekDayCard(
+          date: selectedDate,
+          tasks: selectedTasks,
+          loading: plannerAsync.isLoading,
+        ),
+        const SizedBox(height: 14),
+        _PlannerStats(
+          streak: _currentPlannerStreak(allPlannerTasks),
+          daysPlanned: plannedDays,
+          average: average,
+        ),
+      ],
     );
   }
+}
+
+class _WeekDateStrip extends StatelessWidget {
+  const _WeekDateStrip({
+    required this.days,
+    required this.tasksByDay,
+    required this.selectedDate,
+    required this.onDayTap,
+  });
+  final List<DateTime> days;
+  final Map<DateTime, List<Task>> tasksByDay;
+  final DateTime selectedDate;
+  final ValueChanged<DateTime> onDayTap;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+    decoration: BoxDecoration(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: AppColors.divider.withValues(alpha: .7)),
+    ),
+    child: Row(
+      children: [
+        for (final day in days)
+          Expanded(
+            child: _WeekDateCell(
+              date: day,
+              tasks: tasksByDay[day] ?? const [],
+              selected: _sameDay(day, selectedDate),
+              onTap: () => onDayTap(day),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _WeekDateCell extends StatelessWidget {
+  const _WeekDateCell({
+    required this.date,
+    required this.tasks,
+    required this.selected,
+    required this.onTap,
+  });
+  final DateTime date;
+  final List<Task> tasks;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final complete =
+        tasks.isNotEmpty && tasks.every((task) => task.isCompleted);
+    return InkWell(
+      borderRadius: BorderRadius.circular(15),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: DimiMotion.fast,
+        margin: const EdgeInsets.symmetric(horizontal: 2),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.surfaceDark : Colors.transparent,
+          borderRadius: BorderRadius.circular(15),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              DateFormat('EEE').format(date),
+              style: TextStyle(
+                fontSize: 10,
+                color: selected ? AppColors.surface : AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${date.day}',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: selected ? AppColors.surface : AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 5),
+            SizedBox(
+              height: 5,
+              child: tasks.isEmpty
+                  ? const SizedBox.shrink()
+                  : DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: complete ? AppColors.success : AppColors.accent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const SizedBox(width: 5, height: 5),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectedWeekDayCard extends StatelessWidget {
+  const _SelectedWeekDayCard({
+    required this.date,
+    required this.tasks,
+    required this.loading,
+  });
+  final DateTime date;
+  final List<Task> tasks;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) {
+    final completed = tasks.where((task) => task.isCompleted).length;
+    final rate = tasks.isEmpty ? 0.0 : completed / tasks.length;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.divider.withValues(alpha: .7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.calendar_today_rounded, size: 17),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  DateFormat('EEE, d MMM yyyy').format(date),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (!loading && tasks.isNotEmpty)
+                Text(
+                  '$completed/${tasks.length}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+            ],
+          ),
+          if (loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            )
+          else if (tasks.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 22),
+              child: Center(
+                child: Text(
+                  'No tasks planned for this day.',
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            )
+          else ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: LinearProgressIndicator(
+                value: rate,
+                minHeight: 7,
+                backgroundColor: AppColors.divider,
+                color: AppColors.success,
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '${(rate * 100).round()}%',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 5),
+            for (final task in tasks)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 5),
+                child: _TaskTile(task: task, compact: true, tapToToggle: true),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+int _currentPlannerStreak(List<Task> tasks) {
+  final byDay = <DateTime, List<Task>>{};
+  for (final task in tasks) {
+    byDay.putIfAbsent(_dateOnly(task.dueDate), () => []).add(task);
+  }
+  bool isFullyComplete(DateTime date) {
+    final dayTasks = byDay[_dateOnly(date)];
+    return dayTasks != null &&
+        dayTasks.isNotEmpty &&
+        dayTasks.every((task) => task.isCompleted);
+  }
+
+  var cursor = _dateOnly(DateTime.now());
+  if (!isFullyComplete(cursor)) {
+    cursor = cursor.subtract(const Duration(days: 1));
+  }
+  var streak = 0;
+  while (isFullyComplete(cursor)) {
+    streak++;
+    cursor = cursor.subtract(const Duration(days: 1));
+  }
+  return streak;
 }
 
 // ─── Month View ───────────────────────────────────────────────────────────────
@@ -1035,6 +1207,7 @@ class _PremiumMonthViewState extends ConsumerState<_PremiumMonthView> {
   @override
   Widget build(BuildContext context) {
     final ref = this.ref;
+    final allPlannerTasks = ref.watch(allPlannerEntriesProvider).valueOrNull;
     final async = ref.watch(
       plannerTasksForMonthProvider(
         DateTime(widget.anchorDate.year, widget.anchorDate.month, 1),
@@ -1072,30 +1245,8 @@ class _PremiumMonthViewState extends ConsumerState<_PremiumMonthView> {
           ),
         );
         final plannedDays = monthPlans.where((p) => p.hasPlan).length;
-        final completedDays = monthPlans
-            .where((p) => p.hasPlan && p.completedTasks == p.tasks.length)
-            .length;
-        final plannedTaskCount = monthPlans.fold(
-          0,
-          (sum, plan) => sum + plan.tasks.length,
-        );
-        final completedTaskCount = monthPlans.fold(
-          0,
-          (sum, plan) => sum + plan.completedTasks,
-        );
-        final average = plannedTaskCount == 0
-            ? 0.0
-            : completedTaskCount / plannedTaskCount;
-        // Count the consecutive fully completed planned days at the end of
-        // the displayed month (up to today for the current month).
-        var streak = 0;
-        var cursor = today.isBefore(monthEnd) ? today : monthEnd;
-        while (!cursor.isBefore(monthStart)) {
-          final plan = planFor(cursor);
-          if (!plan.hasPlan || plan.completedTasks != plan.tasks.length) break;
-          streak++;
-          cursor = cursor.subtract(const Duration(days: 1));
-        }
+        final average = _averageCompletionRateForTasks(tasks);
+        final streak = _currentPlannerStreak(allPlannerTasks ?? tasks);
         final cells = <DateTime?>[
           ...List<DateTime?>.filled(monthStart.weekday - 1, null),
           ...monthPlans.map((p) => p.date),
@@ -1103,9 +1254,8 @@ class _PremiumMonthViewState extends ConsumerState<_PremiumMonthView> {
         return ListView(
           padding: EdgeInsets.only(bottom: widget.fabVisible ? 96 : 0),
           children: [
-            _MonthStats(
-              plannedDays: plannedDays,
-              completedDays: completedDays,
+            _PlannerStats(
+              daysPlanned: plannedDays,
               average: average,
               streak: streak,
             ),
@@ -1512,58 +1662,59 @@ class _HeatmapCard extends StatelessWidget {
   ][level];
 }
 
-class _MonthStats extends StatelessWidget {
-  const _MonthStats({
-    required this.plannedDays,
-    required this.completedDays,
+class _PlannerStats extends StatelessWidget {
+  const _PlannerStats({
+    required this.daysPlanned,
     required this.average,
     required this.streak,
   });
-  final int plannedDays, completedDays, streak;
+  final int daysPlanned;
   final double average;
+  final int streak;
+
   @override
-  Widget build(BuildContext context) => Row(
-    children:
-        [
-              _StatBox(
-                icon: Icons.check_rounded,
-                color: AppColors.accent,
-                value: '$plannedDays',
-                label: 'Days planned',
-              ),
-              _StatBox(
-                icon: Icons.done_all_rounded,
-                color: AppColors.success,
-                value: '$completedDays',
-                label: 'Days completed',
-              ),
-              _StatBox(
-                icon: Icons.pie_chart_outline_rounded,
-                color: AppColors.accent,
-                value: '${(average * 100).round()}%',
-                label: 'Avg completion',
-              ),
-              _StatBox(
-                icon: Icons.local_fire_department_outlined,
-                color: AppColors.danger,
-                value: '$streak',
-                label: 'Day streak',
-              ),
-            ]
-            .map(
-              (w) => Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 5),
-                  child: w,
-                ),
-              ),
-            )
-            .toList(),
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+    decoration: BoxDecoration(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: AppColors.divider.withValues(alpha: .65)),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: _PlannerStat(
+            icon: Icons.local_fire_department_rounded,
+            color: AppColors.accent,
+            value: '$streak',
+            label: 'Streak',
+          ),
+        ),
+        const _PlannerStatDivider(),
+        Expanded(
+          child: _PlannerStat(
+            icon: Icons.calendar_today_rounded,
+            color: AppColors.textSecondary,
+            value: '$daysPlanned',
+            label: 'Days Planned',
+          ),
+        ),
+        const _PlannerStatDivider(),
+        Expanded(
+          child: _PlannerStat(
+            icon: Icons.donut_large_rounded,
+            color: AppColors.accent,
+            value: '${(average * 100).round()}%',
+            label: 'ACR',
+          ),
+        ),
+      ],
+    ),
   );
 }
 
-class _StatBox extends StatelessWidget {
-  const _StatBox({
+class _PlannerStat extends StatelessWidget {
+  const _PlannerStat({
     required this.icon,
     required this.color,
     required this.value,
@@ -1571,39 +1722,36 @@ class _StatBox extends StatelessWidget {
   });
   final IconData icon;
   final Color color;
-  final String value, label;
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 16, color: color),
+      const SizedBox(height: 3),
+      Text(
+        value,
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      ),
+      const SizedBox(height: 1),
+      Text(
+        label,
+        style: const TextStyle(fontSize: 10, color: AppColors.textSecondary),
+      ),
+    ],
+  );
+}
+
+class _PlannerStatDivider extends StatelessWidget {
+  const _PlannerStatDivider();
+
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
-    decoration: BoxDecoration(
-      color: color.withAlpha(20),
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: color.withAlpha(18)),
-    ),
-    child: Column(
-      children: [
-        Icon(icon, size: 19, color: color),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: const TextStyle(
-            fontFamily: 'Poppins',
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          label,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontFamily: 'Poppins',
-            fontSize: 8,
-            color: AppColors.textSecondary,
-          ),
-        ),
-      ],
-    ),
+    width: 1,
+    height: 40,
+    color: AppColors.divider.withValues(alpha: .8),
   );
 }
 

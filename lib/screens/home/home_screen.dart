@@ -1124,33 +1124,16 @@ class _HomeUpdateButton extends StatelessWidget {
           onTap: onTap,
           customBorder: const CircleBorder(),
           child: SizedBox(
-            width: 36,
-            height: 36,
+            width: 40,
+            height: 40,
             child: Stack(
               clipBehavior: Clip.none,
               alignment: Alignment.center,
               children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: AppColors.surface.withValues(alpha: .72),
-                    shape: BoxShape.circle,
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x141C1C1E),
-                        blurRadius: 10,
-                        offset: Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: const SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Icon(
-                      Icons.system_update_alt_rounded,
-                      color: AppColors.textPrimary,
-                      size: 19,
-                    ),
-                  ),
+                const Icon(
+                  Icons.cloud_download_outlined,
+                  color: AppColors.textPrimary,
+                  size: 22,
                 ),
                 if (updateAvailable)
                   Positioned(
@@ -1339,7 +1322,7 @@ class _GreetingHero extends StatelessWidget {
                     updateAvailable: updateAvailable,
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 16),
                 Transform.translate(
                   offset: const Offset(0, -8),
                   child: GestureDetector(
