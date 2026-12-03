@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../services/update_service.dart';
+import '../../providers/update_availability_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/dimi_hero.dart';
 
@@ -38,6 +39,8 @@ class _UpdateScreenState extends State<UpdateScreen> {
   @override
   void initState() {
     super.initState();
+    final sharedResult = UpdateAvailabilityController.instance.result;
+    if (sharedResult != null) _applyResultFields(sharedResult);
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => _currentVersion = info.version);
     });
@@ -47,23 +50,27 @@ class _UpdateScreenState extends State<UpdateScreen> {
 
   Future<void> _doCheck() async {
     setState(() => _state = _UpdateState.checking);
-    final result = await UpdateService.instance.checkForUpdates();
+    final result = await UpdateAvailabilityController.instance.refresh();
     if (!mounted) return;
-    setState(() {
-      _lastChecked = DateTime.now();
-      switch (result) {
-        case UpdateResultUpToDate(:final currentVersion):
-          _currentVersion = currentVersion;
-          _state = _UpdateState.upToDate;
-        case final UpdateResultAvailable available:
-          _updateResult = available;
-          _currentVersion = available.currentVersion;
-          _state = _UpdateState.updateAvailable;
-        case UpdateResultError(:final message):
-          _errorMessage = message;
-          _state = _UpdateState.error;
-      }
-    });
+    setState(() => _applyResultFields(result));
+  }
+
+  void _applyResultFields(UpdateResult result) {
+    _lastChecked = DateTime.now();
+    switch (result) {
+      case UpdateResultUpToDate(:final currentVersion):
+        _currentVersion = currentVersion;
+        _updateResult = null;
+        _state = _UpdateState.upToDate;
+      case final UpdateResultAvailable available:
+        _updateResult = available;
+        _currentVersion = available.currentVersion;
+        _state = _UpdateState.updateAvailable;
+      case UpdateResultError(:final message):
+        _errorMessage = message;
+        _updateResult = null;
+        _state = _UpdateState.error;
+    }
   }
 
   // ── Download ───────────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:async';
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:drift/drift.dart' show Value;
@@ -17,6 +18,7 @@ import '../../providers/profile_providers.dart';
 import '../../providers/reminder_providers.dart';
 import '../../providers/sync_status_provider.dart';
 import '../../providers/task_providers.dart';
+import '../../providers/update_availability_provider.dart';
 import '../../routing/app_router.dart';
 import '../../services/persistent_image_cache.dart';
 import '../../theme/app_theme.dart';
@@ -31,12 +33,43 @@ import '../../widgets/youtube_playlist_card.dart';
 
 final _currencyFmt = NumberFormat('#,##0', 'en_IN');
 
-class HomeScreen extends ConsumerWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(ref.read(updateAvailabilityProvider).checkIfNeeded());
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(ref.read(updateAvailabilityProvider).checkIfNeeded());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final profileAsync = ref.watch(profileProvider);
+    final updateAvailability = ref.watch(updateAvailabilityProvider);
     final plannerEntriesAsync = ref.watch(plannerHeatmapProvider);
     final syncStatus = ref.watch(syncUiStatusProvider);
     final isSyncing = syncStatus.isShowingDashboardStatus;
@@ -56,7 +89,9 @@ class HomeScreen extends ConsumerWidget {
                 child: _GreetingHero(
                   name: name,
                   profileAsync: profileAsync,
+                  updateAvailable: updateAvailability.hasUpdate,
                   onProfileTap: () => context.push(AppRoutes.profile),
+                  onUpdateTap: () => context.push(AppRoutes.updates),
                 ),
               ),
             ),
@@ -1072,16 +1107,82 @@ class _RenderAdaptiveMasonry extends RenderBox
 
 // ── Unified greeting hero — no card, bleeds into app background ──────────────
 
+class _HomeUpdateButton extends StatelessWidget {
+  const _HomeUpdateButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'App update available',
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const StadiumBorder(),
+        child: SizedBox(
+          width: 48,
+          height: 40,
+          child: Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.center,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AppColors.surface.withValues(alpha: .72),
+                  shape: BoxShape.circle,
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x141C1C1E),
+                      blurRadius: 10,
+                      offset: Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: const SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Icon(
+                    Icons.download_rounded,
+                    color: AppColors.textPrimary,
+                    size: 22,
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 0,
+                right: 1,
+                child: Container(
+                  width: 9,
+                  height: 9,
+                  decoration: const BoxDecoration(
+                    color: AppColors.accent,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _GreetingHero extends StatelessWidget {
   const _GreetingHero({
     required this.name,
     required this.profileAsync,
+    required this.updateAvailable,
     required this.onProfileTap,
+    required this.onUpdateTap,
   });
 
   final String name;
   final AsyncValue<dynamic> profileAsync;
+  final bool updateAvailable;
   final VoidCallback onProfileTap;
+  final VoidCallback onUpdateTap;
 
   static String _greeting() {
     final h = DateTime.now().hour;
@@ -1226,6 +1327,13 @@ class _GreetingHero extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (updateAvailable) ...[
+                  Transform.translate(
+                    offset: const Offset(0, -8),
+                    child: _HomeUpdateButton(onTap: onUpdateTap),
+                  ),
+                  const SizedBox(width: 10),
+                ],
                 Transform.translate(
                   offset: const Offset(0, -8),
                   child: GestureDetector(
