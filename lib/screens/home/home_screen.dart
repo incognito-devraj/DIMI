@@ -1108,60 +1108,65 @@ class _RenderAdaptiveMasonry extends RenderBox
 // ── Unified greeting hero — no card, bleeds into app background ──────────────
 
 class _HomeUpdateButton extends StatelessWidget {
-  const _HomeUpdateButton({required this.onTap});
+  const _HomeUpdateButton({required this.onTap, required this.updateAvailable});
 
   final VoidCallback onTap;
+  final bool updateAvailable;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: 'App update available',
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const StadiumBorder(),
-        child: SizedBox(
-          width: 48,
-          height: 40,
-          child: Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.center,
-            children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: AppColors.surface.withValues(alpha: .72),
-                  shape: BoxShape.circle,
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x141C1C1E),
-                      blurRadius: 10,
-                      offset: Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: const SizedBox(
-                  width: 40,
-                  height: 40,
-                  child: Icon(
-                    Icons.download_rounded,
-                    color: AppColors.textPrimary,
-                    size: 22,
-                  ),
-                ),
-              ),
-              Positioned(
-                top: 0,
-                right: 1,
-                child: Container(
-                  width: 9,
-                  height: 9,
-                  decoration: const BoxDecoration(
-                    color: AppColors.accent,
+      label: updateAvailable ? 'Update available' : 'Check for updates',
+      child: Tooltip(
+        message: updateAvailable ? 'Update available' : 'Check for updates',
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withValues(alpha: .72),
                     shape: BoxShape.circle,
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x141C1C1E),
+                        blurRadius: 10,
+                        offset: Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: const SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Icon(
+                      Icons.system_update_alt_rounded,
+                      color: AppColors.textPrimary,
+                      size: 19,
+                    ),
                   ),
                 ),
-              ),
-            ],
+                if (updateAvailable)
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: const BoxDecoration(
+                        color: AppColors.accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1327,13 +1332,14 @@ class _GreetingHero extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (updateAvailable) ...[
-                  Transform.translate(
-                    offset: const Offset(0, -8),
-                    child: _HomeUpdateButton(onTap: onUpdateTap),
+                Transform.translate(
+                  offset: const Offset(0, -8),
+                  child: _HomeUpdateButton(
+                    onTap: onUpdateTap,
+                    updateAvailable: updateAvailable,
                   ),
-                  const SizedBox(width: 10),
-                ],
+                ),
+                const SizedBox(width: 8),
                 Transform.translate(
                   offset: const Offset(0, -8),
                   child: GestureDetector(

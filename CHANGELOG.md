@@ -1,3 +1,15 @@
+DIMI 2.1.5 - Easier update checks
+
+WHAT'S NEW
+The Home screen now keeps a compact update button beside your profile photo. It checks GitHub when opened and marks the button when an update is available. Automatic checks now refresh every hour instead of every twelve hours.
+
+UPDATING DIMI
+Open Settings > Check for Updates and install this release. Future updates can be checked from the Home screen at any time.
+
+Thanks for using DIMI!
+
+---
+
 DIMI 2.1.4 - Reliable sync with existing reminders
 
 WHAT'S NEW

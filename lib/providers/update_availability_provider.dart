@@ -15,7 +15,7 @@ class UpdateAvailabilityController extends ChangeNotifier {
 
   static const _lastCheckKey = 'dimi.update.last_check_at.v1';
   static const _cachedResultKey = 'dimi.update.cached_result.v1';
-  static const _successCooldown = Duration(hours: 12);
+  static const _successCooldown = Duration(hours: 1);
   static const _errorCooldown = Duration(minutes: 15);
 
   UpdateResult? _result;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -41,6 +42,9 @@ class _UpdateScreenState extends State<UpdateScreen> {
     super.initState();
     final sharedResult = UpdateAvailabilityController.instance.result;
     if (sharedResult != null) _applyResultFields(sharedResult);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_doCheck());
+    });
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => _currentVersion = info.version);
     });
