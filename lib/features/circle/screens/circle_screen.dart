@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/motion/dimi_motion.dart';
 import '../../../data/database.dart';
 import '../../../theme/app_theme.dart';
 import '../../../utils/time_format.dart';
@@ -12,6 +13,7 @@ import '../../../providers/task_providers.dart';
 import '../../../providers/local_account_provider.dart';
 import '../../../providers/profile_providers.dart';
 import '../../../widgets/dimi_activity_heatmap.dart';
+import '../../../widgets/pill_segmented_control.dart';
 import '../../../widgets/dimi_action_dialog.dart';
 import '../data/circle_repository.dart';
 import '../providers.dart';
@@ -97,14 +99,16 @@ class CircleScreen extends ConsumerStatefulWidget {
 }
 
 class _CircleScreenState extends ConsumerState<CircleScreen>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   _FeedState _feedState = _FeedLoading();
   Future<void>? _loadOperation;
-  Timer? _refreshTimer;
   Timer? _requestRefreshTimer;
   Timer? _notificationDebounce;
+  Timer? _feedRefreshDebounce;
   RealtimeChannel? _requestRealtimeChannel;
+  RealtimeChannel? _feedRealtimeChannel;
   String? _requestRealtimeUid;
+  String? _feedRealtimeUid;
   Timer? _searchDebounce;
   final _inlineSearchController = TextEditingController();
   final _inlineSearchFocus = FocusNode();
@@ -126,31 +130,43 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadFeed());
-    _refreshTimer = Timer.periodic(const Duration(minutes: 2), (_) {
-      if (mounted) _loadFeed(silent: true);
-    });
     _requestRefreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (!mounted) return;
       _bindRequestRealtime();
       ref.invalidate(circleRequestsProvider(false));
       ref.invalidate(circleRequestsProvider(true));
       ref.invalidate(circleUnreadCountProvider);
-      _loadFeed(silent: true);
       unawaited(_repo.notifications());
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _bindRequestRealtime());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bindFeedRealtime());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _bindFeedRealtime();
+      _loadFeed(silent: true);
+    }
   }
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _requestRefreshTimer?.cancel();
     _notificationDebounce?.cancel();
+    _feedRefreshDebounce?.cancel();
     final oldChannel = _requestRealtimeChannel;
     _requestRealtimeChannel = null;
     if (oldChannel != null) {
       unawaited(_repo.client?.removeChannel(oldChannel).then<void>((_) {}));
+    }
+    final oldFeedChannel = _feedRealtimeChannel;
+    _feedRealtimeChannel = null;
+    if (oldFeedChannel != null) {
+      unawaited(_repo.client?.removeChannel(oldFeedChannel).then<void>((_) {}));
     }
     _searchDebounce?.cancel();
     _inlineSearchController.dispose();
@@ -448,6 +464,56 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
         .subscribe();
   }
 
+  void _bindFeedRealtime() {
+    final repo = _repo;
+    final api = repo.client;
+    final uid = repo.userId;
+    if (api == null || uid == null || uid == _feedRealtimeUid) return;
+    final oldChannel = _feedRealtimeChannel;
+    if (oldChannel != null) {
+      unawaited(api.removeChannel(oldChannel).then<void>((_) {}));
+    }
+    _feedRealtimeUid = uid;
+    _feedRealtimeChannel = api
+        .channel(
+          'circle-feed:$uid',
+          opts: const RealtimeChannelConfig(private: true),
+        )
+        .onBroadcast(
+          event: 'circle_feed_changed',
+          callback: (_) {
+            if (!mounted || repo.userId != uid) return;
+            _feedRefreshDebounce?.cancel();
+            _feedRefreshDebounce = Timer(const Duration(milliseconds: 180), () {
+              if (mounted && repo.userId == uid) {
+                unawaited(_refreshFeedAfterCurrentLoad(uid));
+              }
+            });
+          },
+        )
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed &&
+              mounted &&
+              repo.userId == uid) {
+            // A fresh RPC snapshot after each (re)join reconciles any updates
+            // missed while the app was backgrounded or offline.
+            _loadFeed(silent: true);
+          }
+        });
+  }
+
+  Future<void> _refreshFeedAfterCurrentLoad(String uid) async {
+    final inFlight = _loadOperation;
+    if (inFlight != null) {
+      try {
+        await inFlight;
+      } catch (_) {
+        // The next snapshot below is also the recovery attempt.
+      }
+    }
+    if (mounted && _repo.userId == uid) await _loadFeed(silent: true);
+  }
+
   // â”€â”€ Build â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   @override
@@ -466,7 +532,9 @@ class _CircleScreenState extends ConsumerState<CircleScreen>
         _inlineSearchFocus.unfocus();
         _clearAndReload();
         _requestRealtimeUid = null;
+        _feedRealtimeUid = null;
         _bindRequestRealtime();
+        _bindFeedRealtime();
         setState(() {
           _searchExpanded = false;
           _inlineSearching = false;
@@ -708,86 +776,135 @@ class _CircleHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
       child: Row(
         children: [
-          if (searchExpanded)
-            Expanded(
-              child: SizedBox(
-                height: 46,
-                child: TextField(
-                  controller: searchController,
-                  focusNode: searchFocusNode,
-                  autofocus: true,
-                  onChanged: onSearchChanged,
-                  textInputAction: TextInputAction.search,
-                  style: const TextStyle(fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: '@username · 4+ chars',
-                    hintStyle: const TextStyle(fontSize: 13),
-                    prefixIcon: const Icon(Icons.search_rounded, size: 21),
-                    suffixIcon: IconButton(
-                      tooltip: 'Close search',
-                      onPressed: onSearchTap,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                    filled: true,
-                    fillColor: AppColors.surface,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: const BorderSide(color: AppColors.accent),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: const BorderSide(color: AppColors.accent),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: const BorderSide(
-                        color: AppColors.accent,
-                        width: 1.5,
-                      ),
-                    ),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: DimiMotion.smooth,
+              reverseDuration: DimiMotion.smooth,
+              switchInCurve: DimiMotion.transitionCurve,
+              switchOutCurve: DimiMotion.transitionCurve,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(.035, 0),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: ScaleTransition(
+                    scale: Tween<double>(
+                      begin: .985,
+                      end: 1,
+                    ).animate(animation),
+                    child: child,
                   ),
                 ),
               ),
-            )
-          else ...[
-            const Icon(Icons.groups_rounded, color: AppColors.accent, size: 28),
-            const SizedBox(width: 10),
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Circle',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
+              child: searchExpanded
+                  ? SizedBox(
+                      key: const ValueKey('circle-search-field'),
+                      height: 46,
+                      child: TextField(
+                        controller: searchController,
+                        focusNode: searchFocusNode,
+                        autofocus: true,
+                        onChanged: onSearchChanged,
+                        textInputAction: TextInputAction.search,
+                        style: const TextStyle(fontSize: 14),
+                        decoration: InputDecoration(
+                          hintText: '@username · 4+ chars',
+                          hintStyle: const TextStyle(fontSize: 13),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            size: 21,
+                          ),
+                          suffixIcon: IconButton(
+                            tooltip: 'Close search',
+                            onPressed: onSearchTap,
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                          filled: true,
+                          fillColor: AppColors.surface,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: const BorderSide(
+                              color: AppColors.accent,
+                            ),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: const BorderSide(
+                              color: AppColors.accent,
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: const BorderSide(
+                              color: AppColors.accent,
+                              width: 1.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : const Row(
+                      key: ValueKey('circle-title'),
+                      children: [
+                        Icon(
+                          Icons.groups_rounded,
+                          color: AppColors.accent,
+                          size: 28,
+                        ),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Circle',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                'Grow together on DIMI.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
+            ),
+          ),
+          AnimatedContainer(
+            width: searchExpanded ? 0 : 44,
+            duration: DimiMotion.smooth,
+            curve: DimiMotion.transitionCurve,
+            child: IgnorePointer(
+              ignoring: searchExpanded,
+              child: AnimatedOpacity(
+                opacity: searchExpanded ? 0 : 1,
+                duration: DimiMotion.fast,
+                child: IconButton(
+                  tooltip: 'Search Circle',
+                  onPressed: onSearchTap,
+                  icon: const Icon(
+                    Icons.search_rounded,
+                    color: AppColors.textPrimary,
+                    size: 22,
                   ),
-                  Text(
-                    'Grow together on DIMI.',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
-          ],
-          // Find friends â€” removed from header (now in feed as search bar)
-          // Circle requests
-          if (!searchExpanded)
-            IconButton(
-              tooltip: 'Search Circle',
-              onPressed: onSearchTap,
-              icon: const Icon(
-                Icons.search_rounded,
-                color: AppColors.textPrimary,
-                size: 22,
-              ),
-            ),
+          ),
           IconButton(
             tooltip: 'Circle requests',
             onPressed: onRequestsTap,
@@ -1036,6 +1153,32 @@ class _InlineSearchResultsPanel extends StatelessWidget {
                             status == 'friend' || actionInProgress.contains(id)
                             ? null
                             : () => onAction(user),
+                        style: TextButton.styleFrom(
+                          foregroundColor: switch (status) {
+                            'friend' => AppColors.textSecondary,
+                            'received' => AppColors.success,
+                            _ => AppColors.textPrimary,
+                          },
+                          backgroundColor: switch (status) {
+                            'friend' => AppColors.accentSoft,
+                            'received' => AppColors.success.withValues(
+                              alpha: .12,
+                            ),
+                            _ => AppColors.accent.withValues(alpha: .14),
+                          },
+                          side: BorderSide(
+                            color: switch (status) {
+                              'friend' => AppColors.divider,
+                              'received' => AppColors.success.withValues(
+                                alpha: .3,
+                              ),
+                              _ => AppColors.accent.withValues(alpha: .3),
+                            },
+                          ),
+                          shape: const StadiumBorder(),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          visualDensity: VisualDensity.compact,
+                        ),
                         child: actionInProgress.contains(id)
                             ? const SizedBox(
                                 width: 16,
@@ -1044,14 +1187,7 @@ class _InlineSearchResultsPanel extends StatelessWidget {
                                   strokeWidth: 2,
                                 ),
                               )
-                            : Text(
-                                label,
-                                style: TextStyle(
-                                  color: status == 'add' || status == 'received'
-                                      ? AppColors.accent
-                                      : AppColors.textSecondary,
-                                ),
-                              ),
+                            : Text(label),
                       ),
                     );
                   },
@@ -1788,6 +1924,11 @@ class _SharedTodayTasksSectionState extends State<_SharedTodayTasksSection> {
     final completed = todayTasks
         .where((task) => _isTruthy(task['is_completed']))
         .length;
+    final pendingTasks = todayTasks
+        .where((task) => !_isTruthy(task['is_completed']))
+        .toList();
+    final visibleTasks = _expanded ? todayTasks : pendingTasks.take(5).toList();
+    final hasMoreTasks = pendingTasks.length > 5 || completed > 0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1839,17 +1980,28 @@ class _SharedTodayTasksSectionState extends State<_SharedTodayTasksSection> {
             alignment: Alignment.topCenter,
             child: Column(
               children: [
-                for (final task in todayTasks.take(
-                  _expanded ? todayTasks.length : 5,
-                ))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: _SharedTodayTaskRow(task: task),
+                for (final task in visibleTasks)
+                  TweenAnimationBuilder<double>(
+                    key: ValueKey('shared-task-${task['task_id']}'),
+                    tween: Tween(begin: 0, end: 1),
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, value, child) => Opacity(
+                      opacity: value,
+                      child: Transform.translate(
+                        offset: Offset(0, 5 * (1 - value)),
+                        child: child,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: _SharedTodayTaskRow(task: task),
+                    ),
                   ),
               ],
             ),
           ),
-        if (todayTasks.length > 5)
+        if (hasMoreTasks)
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton(
@@ -1861,9 +2013,7 @@ class _SharedTodayTasksSectionState extends State<_SharedTodayTasksSection> {
                 foregroundColor: AppColors.accent,
               ),
               child: Text(
-                _expanded
-                    ? 'Show fewer'
-                    : 'Expand to show all (${todayTasks.length})',
+                _expanded ? 'Show Less' : 'Show More',
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -2142,6 +2292,7 @@ class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
   bool _refreshing = false;
   bool _reloadQueued = false;
   int _selectedTab = 0;
+  late final PageController _pages;
   final Set<String> _actionsInProgress = {};
   Timer? _refreshTimer;
   Timer? _reloadDebounce;
@@ -2150,6 +2301,7 @@ class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
   @override
   void initState() {
     super.initState();
+    _pages = PageController(initialPage: _selectedTab);
     _load();
     _bindRealtime();
     _refreshTimer = Timer.periodic(const Duration(seconds: 20), (_) => _load());
@@ -2211,6 +2363,7 @@ class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
   void dispose() {
     _refreshTimer?.cancel();
     _reloadDebounce?.cancel();
+    _pages.dispose();
     final channel = _channel;
     if (channel != null) {
       unawaited(widget.repo.client?.removeChannel(channel).then<void>((_) {}));
@@ -2319,20 +2472,38 @@ class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
                 ),
               ],
             )
-          : Text(
-              switch (status) {
-                'accepted' => 'Accepted',
-                'rejected' => 'Declined',
-                _ => 'Pending',
-              },
-              style: TextStyle(
-                fontSize: 12,
+          : Container(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              decoration: BoxDecoration(
                 color: status == 'accepted'
-                    ? AppColors.success
+                    ? AppColors.success.withValues(alpha: .12)
                     : status == 'rejected'
-                    ? AppColors.danger
-                    : AppColors.textSecondary,
-                fontWeight: FontWeight.w600,
+                    ? AppColors.danger.withValues(alpha: .10)
+                    : AppColors.accentSoft,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: status == 'accepted'
+                      ? AppColors.success.withValues(alpha: .28)
+                      : status == 'rejected'
+                      ? AppColors.danger.withValues(alpha: .24)
+                      : AppColors.accent.withValues(alpha: .22),
+                ),
+              ),
+              child: Text(
+                switch (status) {
+                  'accepted' => 'Accepted',
+                  'rejected' => 'Declined',
+                  _ => received ? 'Received' : 'Pending',
+                },
+                style: TextStyle(
+                  fontSize: 12,
+                  color: status == 'accepted'
+                      ? AppColors.success
+                      : status == 'rejected'
+                      ? AppColors.danger
+                      : AppColors.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
     );
@@ -2382,18 +2553,17 @@ class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
             const SizedBox(height: 14),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18),
-              child: Container(
-                height: 46,
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: AppColors.accentSoft,
-                  borderRadius: BorderRadius.circular(26),
-                ),
-                child: Row(
-                  children: [
-                    _requestTab('Received', _received.length, 0),
-                    _requestTab('Sent', _sent.length, 1),
-                  ],
+              child: PillSegmentedControl(
+                options: [
+                  'Received (${_received.length})',
+                  'Sent (${_sent.length})',
+                ],
+                selected: _selectedTab,
+                pageController: _pages,
+                onSelected: (index) => _pages.animateToPage(
+                  index,
+                  duration: DimiMotion.smooth,
+                  curve: DimiMotion.transitionCurve,
                 ),
               ),
             ),
@@ -2413,7 +2583,17 @@ class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
                         style: const TextStyle(color: AppColors.danger),
                       ),
                     )
-                  : _requestsList,
+                  : PillTabContent(
+                      controller: _pages,
+                      onPageChanged: (index) {
+                        if (_selectedTab == index) return;
+                        setState(() => _selectedTab = index);
+                      },
+                      children: [
+                        _requestsListFor(received: true),
+                        _requestsListFor(received: false),
+                      ],
+                    ),
             ),
           ],
         ),
@@ -2421,35 +2601,12 @@ class _CircleRequestsSheetState extends ConsumerState<_CircleRequestsSheet> {
     );
   }
 
-  Widget _requestTab(String title, int count, int index) {
-    final selected = _selectedTab == index;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _selectedTab = index),
-        behavior: HitTestBehavior.opaque,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: selected ? AppColors.textPrimary : Colors.transparent,
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Text(
-            '$title ($count)',
-            style: TextStyle(
-              color: selected ? Colors.white : AppColors.textPrimary,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget get _requestsList {
-    final received = _selectedTab == 0;
+  Widget _requestsListFor({required bool received}) {
     final rows = received ? _received : _sent;
     return ListView(
+      key: PageStorageKey<String>(
+        received ? 'circle-requests-received' : 'circle-requests-sent',
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
       children: rows.isEmpty
           ? [

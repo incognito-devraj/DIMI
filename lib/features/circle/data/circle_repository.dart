@@ -1246,6 +1246,9 @@ class CircleRepository {
       );
       for (final r in remote) {
         if (!await _isBoundContext(accountId, uid)) return const [];
+        // Resolved requests no longer belong in either actionable request
+        // list or the local request cache.
+        if ((r['status'] as String? ?? 'pending') != 'pending') continue;
         if (locallyPendingPeople.contains(r['other_user_id'] as String)) {
           continue;
         }
@@ -1264,10 +1267,9 @@ class CircleRepository {
       }
       return (await db
               .customSelect(
-                "SELECT r.request_id AS id,r.other_user_id,p.username,p.display_name,p.avatar_url,r.status FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND (r.status='pending' OR (?='sent' AND r.status IN ('accepted','rejected'))) ORDER BY r.updated_at DESC",
+                "SELECT r.request_id AS id,r.other_user_id,p.username,p.display_name,p.avatar_url,r.status FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND r.status='pending' ORDER BY r.updated_at DESC",
                 variables: [
                   Variable.withInt(accountId),
-                  Variable.withString(sent ? 'sent' : 'received'),
                   Variable.withString(sent ? 'sent' : 'received'),
                 ],
               )
@@ -1282,10 +1284,10 @@ class CircleRepository {
       if (!await _isBoundContext(accountId, uid)) return const [];
       return (await db
               .customSelect(
-                'SELECT r.request_id AS id,r.other_user_id AS user_id,p.username,p.display_name,p.avatar_url,r.status FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND (r.status=\'pending\' OR (?=\'sent\' AND r.status IN (\'accepted\',\'rejected\')))',
+                "SELECT r.request_id AS id,r.other_user_id AS user_id,p.username,p.display_name,p.avatar_url,r.status FROM circle_requests r LEFT JOIN circle_profiles p ON p.local_account_id=r.local_account_id AND p.auth_user_id=r.other_user_id WHERE r.local_account_id=? AND r.direction=? AND r.status='pending'",
                 variables: [
                   Variable.withInt(_accountId),
-                  Variable.withString(direction),
+
                   Variable.withString(direction),
                 ],
               )
