@@ -14,6 +14,7 @@ import '../../widgets/dimi_add_action_button.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/dimi_action_dialog.dart';
 import '../../widgets/pill_segmented_control.dart';
+import '../../widgets/dimi_page_header.dart';
 import '../../widgets_modals/add_reminder_sheet.dart';
 
 const _kTabs = ['All', 'Today', 'Upcoming'];
@@ -34,6 +35,7 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
   bool _showAddButton = true;
   Timer? _dayBoundaryTimer;
   int? _highlightId;
+  final PageController _pages = PageController();
 
   @override
   void initState() {
@@ -55,18 +57,12 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
   @override
   void dispose() {
     _dayBoundaryTimer?.cancel();
+    _pages.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final AsyncValue<List<Reminder>> remindersAsync = switch (_tabIndex) {
-      0 => ref.watch(allRemindersProvider),
-      1 => ref.watch(todaysRemindersProvider),
-      2 => ref.watch(upcomingRemindersProvider),
-      _ => ref.watch(allRemindersProvider),
-    };
-
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
@@ -81,17 +77,9 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
                 AppSpacing.screenHorizontal,
                 0,
               ),
-              child: Text(
-                'Reminders',
-                style: const TextStyle(
-                  fontFamily: 'Poppins',
-                  fontSize: 26,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textPrimary,
-                ),
-              ),
+              child: const DimiPageHeader(title: 'Reminders'),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             // ── Filter tabs ──────────────────────────────────────────────────
             Padding(
               padding: const EdgeInsets.symmetric(
@@ -100,14 +88,20 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
               child: PillSegmentedControl(
                 options: _kTabs,
                 selected: _tabIndex,
-                onSelected: (i) => setState(() => _tabIndex = i),
+                pageController: _pages,
+                onSelected: (i) => _pages.animateToPage(
+                  i,
+                  duration: DimiMotion.smooth,
+                  curve: DimiMotion.transitionCurve,
+                ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             // ── Reminder list ────────────────────────────────────────────────
             Expanded(
               child: NotificationListener<UserScrollNotification>(
                 onNotification: (notification) {
+                  if (notification.metrics.axis != Axis.vertical) return false;
                   final visible = switch (notification.direction) {
                     ScrollDirection.reverse => false,
                     ScrollDirection.forward => true,
@@ -118,68 +112,14 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
                   }
                   return false;
                 },
-                child: AnimatedSwitcher(
-                  duration: DimiMotion.normal,
-                  switchInCurve: DimiMotion.curve,
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, .015),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  ),
-                  child: KeyedSubtree(
-                    key: ValueKey(_tabIndex),
-                    child: remindersAsync.when(
-                      data: (reminders) {
-                        final today = DateTime.now();
-                        final startOfToday = DateTime(
-                          today.year,
-                          today.month,
-                          today.day,
-                        );
-                        final visibleReminders = reminders.where((reminder) {
-                          final dueDate = DateTime(
-                            reminder.dueAt.year,
-                            reminder.dueAt.month,
-                            reminder.dueAt.day,
-                          );
-                          return !dueDate.isBefore(startOfToday);
-                        }).toList();
-
-                        if (visibleReminders.isEmpty) {
-                          return const EmptyState(
-                            icon: Icons.notifications_outlined,
-                            title: 'No reminders',
-                            subtitle: 'Tap + to set a reminder.',
-                            asset: 'assets/illustrations/Reminder.png',
-                          );
-                        }
-                        return ListView.separated(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.screenHorizontal,
-                            vertical: 4,
-                          ),
-                          itemCount: visibleReminders.length,
-                          separatorBuilder: (_, _) =>
-                              const SizedBox(height: AppSpacing.cardGap),
-                          itemBuilder: (context, i) => _ReminderCard(
-                            reminder: visibleReminders[i],
-                            highlighted:
-                                _highlightId != null &&
-                                visibleReminders[i].id == _highlightId,
-                          ),
-                        );
-                      },
-                      loading: () => const Center(
-                        child: CircularProgressIndicator(
-                          color: AppColors.accent,
-                        ),
-                      ),
-                      error: (e, _) => Center(child: Text('Error: $e')),
+                child: PillTabContent(
+                  controller: _pages,
+                  onPageChanged: (i) => setState(() => _tabIndex = i),
+                  children: List.generate(
+                    _kTabs.length,
+                    (index) => _RemindersTabPage(
+                      index: index,
+                      highlightId: _highlightId,
                     ),
                   ),
                 ),
@@ -211,6 +151,64 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
 }
 
 // ── Reminder card ─────────────────────────────────────────────────────────────
+
+class _RemindersTabPage extends ConsumerWidget {
+  const _RemindersTabPage({required this.index, this.highlightId});
+
+  final int index;
+  final int? highlightId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final remindersAsync = switch (index) {
+      0 => ref.watch(allRemindersProvider),
+      1 => ref.watch(todaysRemindersProvider),
+      2 => ref.watch(upcomingRemindersProvider),
+      _ => ref.watch(allRemindersProvider),
+    };
+    return remindersAsync.when(
+      data: (reminders) {
+        final today = DateTime.now();
+        final startOfToday = DateTime(today.year, today.month, today.day);
+        final visibleReminders = reminders.where((reminder) {
+          final dueDate = DateTime(
+            reminder.dueAt.year,
+            reminder.dueAt.month,
+            reminder.dueAt.day,
+          );
+          return !dueDate.isBefore(startOfToday);
+        }).toList();
+
+        if (visibleReminders.isEmpty) {
+          return const EmptyState(
+            icon: Icons.notifications_outlined,
+            title: 'No reminders',
+            subtitle: 'Tap + to set a reminder.',
+            asset: 'assets/illustrations/Reminder.png',
+          );
+        }
+        return ListView.separated(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.screenHorizontal,
+            vertical: 4,
+          ),
+          itemCount: visibleReminders.length,
+          separatorBuilder: (_, _) =>
+              const SizedBox(height: AppSpacing.cardGap),
+          itemBuilder: (context, i) => _ReminderCard(
+            reminder: visibleReminders[i],
+            highlighted:
+                highlightId != null && visibleReminders[i].id == highlightId,
+          ),
+        );
+      },
+      loading: () => const Center(
+        child: CircularProgressIndicator(color: AppColors.accent),
+      ),
+      error: (e, _) => Center(child: Text('Error: $e')),
+    );
+  }
+}
 
 class _ReminderCard extends ConsumerWidget {
   const _ReminderCard({required this.reminder, this.highlighted = false});

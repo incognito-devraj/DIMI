@@ -14,12 +14,15 @@ Widget dimiPageTransition(
   );
   return FadeTransition(
     opacity: curved,
-    child: SlideTransition(
-      position: Tween<Offset>(
-        begin: const Offset(0.018, 0),
-        end: Offset.zero,
-      ).animate(curved),
-      child: child,
+    child: ScaleTransition(
+      scale: Tween<double>(begin: .975, end: 1).animate(curved),
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0.018, 0),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
     ),
   );
 }

@@ -5,10 +5,12 @@ import 'package:intl/intl.dart';
 import '../../data/database.dart';
 import '../../providers/task_providers.dart';
 import '../../theme/app_theme.dart';
+import '../../core/motion/dimi_motion.dart';
 import '../../utils/time_format.dart';
 import '../../widgets/dimi_progress_bar.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/pill_segmented_control.dart';
+import '../../widgets/dimi_page_header.dart';
 import '../../widgets_modals/add_task_sheet.dart';
 
 // ── Filter tab index → label mapping ─────────────────────────────────────────
@@ -23,18 +25,16 @@ class TasksScreen extends ConsumerStatefulWidget {
 
 class _TasksScreenState extends ConsumerState<TasksScreen> {
   int _tabIndex = 0;
+  final PageController _pages = PageController();
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    // Decide which provider to watch based on selected tab.
-    final AsyncValue<List<Task>> tasksAsync = switch (_tabIndex) {
-      0 => ref.watch(allTasksProvider),
-      1 => ref.watch(todaysTasksProvider),
-      2 => ref.watch(upcomingTasksProvider),
-      3 => ref.watch(completedTasksProvider),
-      _ => ref.watch(allTasksProvider),
-    };
-
     // For the progress bar we always need today's tasks regardless of tab.
     final todaysAsync = ref.watch(todaysTasksProvider);
 
@@ -52,55 +52,67 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                 AppSpacing.screenHorizontal,
                 0,
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Tasks',
-                    style: Theme.of(context).textTheme.displayMedium,
-                  ),
-                  // Add task button
-                  GestureDetector(
-                    onTap: () =>
-                        showAddTaskSheet(context, initialDate: DateTime.now()),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceDark,
-                        borderRadius: BorderRadius.circular(
-                          AppSpacing.buttonRadius,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.add_rounded,
-                            size: 16,
-                            color: AppColors.surface,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            'Add Task',
-                            style: TextStyle(
-                              fontFamily: 'Poppins',
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.surface,
-                            ),
-                          ),
-                        ],
+              child: DimiPageHeader(
+                title: 'Tasks',
+                trailing: GestureDetector(
+                  onTap: () =>
+                      showAddTaskSheet(context, initialDate: DateTime.now()),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceDark,
+                      borderRadius: BorderRadius.circular(
+                        AppSpacing.buttonRadius,
                       ),
                     ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.add_rounded,
+                          size: 16,
+                          color: AppColors.surface,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Add Task',
+                          style: TextStyle(
+                            fontFamily: 'Poppins',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.surface,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
             ),
-            const SizedBox(height: 16),
-            // ── Progress bar (today's tasks) ──────────────────────────────
+            const SizedBox(height: 14),
+            // ── Filter tabs ───────────────────────────────────────────────
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.screenHorizontal,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: PillSegmentedControl(
+                  options: _kTabs,
+                  selected: _tabIndex,
+                  pageController: _pages,
+                  onSelected: (i) => _pages.animateToPage(
+                    i,
+                    duration: DimiMotion.smooth,
+                    curve: DimiMotion.transitionCurve,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             todaysAsync.when(
               data: (tasks) {
                 final total = tasks.length;
@@ -144,49 +156,14 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
               error: (_, _) => const SizedBox(height: 20),
             ),
             const SizedBox(height: 16),
-            // ── Filter tabs ───────────────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.screenHorizontal,
-              ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: PillSegmentedControl(
-                  options: _kTabs,
-                  selected: _tabIndex,
-                  onSelected: (i) => setState(() => _tabIndex = i),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
             // ── Task list ─────────────────────────────────────────────────
             Expanded(
-              child: tasksAsync.when(
-                data: (tasks) {
-                  if (tasks.isEmpty) {
-                    return EmptyState(
-                      icon: Icons.check_circle_outline_rounded,
-                      title: 'No tasks here',
-                      subtitle: _tabIndex == 3
-                          ? 'Complete a task and it will appear here.'
-                          : 'Tap "Add Task" to get started.',
-                    );
-                  }
-                  return ListView.separated(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.screenHorizontal,
-                      vertical: 4,
-                    ),
-                    itemCount: tasks.length,
-                    separatorBuilder: (_, _) =>
-                        const SizedBox(height: AppSpacing.cardGap),
-                    itemBuilder: (context, i) => _TaskCard(task: tasks[i]),
-                  );
-                },
-                loading: () => const Center(
-                  child: CircularProgressIndicator(color: AppColors.accent),
-                ),
-                error: (e, _) => Center(child: Text('Error: $e')),
+              child: PillTabContent(
+                controller: _pages,
+                onPageChanged: (i) => setState(() => _tabIndex = i),
+                children: List.generate(_kTabs.length, (index) {
+                  return _TasksTabPage(index: index);
+                }),
               ),
             ),
           ],
@@ -197,6 +174,47 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
 }
 
 // ── Task card ──────────────────────────────────────────────────────────────────
+
+class _TasksTabPage extends ConsumerWidget {
+  const _TasksTabPage({required this.index});
+
+  final int index;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tasksAsync = switch (index) {
+      0 => ref.watch(allTasksProvider),
+      1 => ref.watch(todaysTasksProvider),
+      2 => ref.watch(upcomingTasksProvider),
+      3 => ref.watch(completedTasksProvider),
+      _ => ref.watch(allTasksProvider),
+    };
+    return tasksAsync.when(
+      data: (tasks) => tasks.isEmpty
+          ? EmptyState(
+              icon: Icons.check_circle_outline_rounded,
+              title: 'No tasks here',
+              subtitle: index == 3
+                  ? 'Complete a task and it will appear here.'
+                  : 'Tap "Add Task" to get started.',
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.screenHorizontal,
+                vertical: 4,
+              ),
+              itemCount: tasks.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(height: AppSpacing.cardGap),
+              itemBuilder: (context, i) => _TaskCard(task: tasks[i]),
+            ),
+      loading: () => const Center(
+        child: CircularProgressIndicator(color: AppColors.accent),
+      ),
+      error: (e, _) => Center(child: Text('Error: $e')),
+    );
+  }
+}
 
 class _TaskCard extends ConsumerWidget {
   const _TaskCard({required this.task});

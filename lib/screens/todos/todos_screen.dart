@@ -10,20 +10,16 @@ import '../../data/daos/task_dao.dart';
 import '../../providers/note_providers.dart';
 import '../../providers/task_providers.dart';
 import '../../theme/app_theme.dart';
+import '../../core/motion/dimi_motion.dart';
 import '../../utils/todo_text.dart';
 import '../../widgets/dimi_add_action_button.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/dimi_success_dialog.dart';
 import '../../widgets/dimi_delete_dialog.dart';
+import '../../widgets/pill_segmented_control.dart';
+import '../../widgets/dimi_page_header.dart';
 import '../../widgets_modals/fixed_dialog.dart';
-
-const _todosPageTitleStyle = TextStyle(
-  fontFamily: 'Poppins',
-  fontSize: 26,
-  fontWeight: FontWeight.w600,
-  color: AppColors.textPrimary,
-);
 
 class TodosScreen extends ConsumerStatefulWidget {
   const TodosScreen({super.key});
@@ -35,10 +31,27 @@ class TodosScreen extends ConsumerStatefulWidget {
 class _TodosScreenState extends ConsumerState<TodosScreen> {
   int _tab = 0;
   bool _showAction = true;
+  final PageController _pages = PageController();
 
   @override
   void initState() {
     super.initState();
+  }
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  void _selectTab(int value) {
+    if (value == _tab) return;
+    setState(() => _tab = value);
+    _pages.animateToPage(
+      value,
+      duration: DimiMotion.smooth,
+      curve: DimiMotion.transitionCurve,
+    );
   }
 
   @override
@@ -48,6 +61,7 @@ class _TodosScreenState extends ConsumerState<TodosScreen> {
       body: SafeArea(
         child: NotificationListener<UserScrollNotification>(
           onNotification: (notification) {
+            if (notification.metrics.axis != Axis.vertical) return false;
             final show = notification.direction == ScrollDirection.reverse
                 ? false
                 : notification.direction == ScrollDirection.forward
@@ -59,31 +73,27 @@ class _TodosScreenState extends ConsumerState<TodosScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      "To-Do's",
-                      style: _todosPageTitleStyle,
-                    ),
-                  ],
-                ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 20, 20, 0),
+                child: DimiPageHeader(title: "To-Do's"),
               ),
               const SizedBox(height: 14),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: _TabSwitch(
+                child: PillSegmentedControl(
+                  options: const ['Tasks', 'Notes'],
                   selected: _tab,
-                  onSelected: (value) => setState(() => _tab = value),
+                  pageController: _pages,
+                  onSelected: _selectTab,
                 ),
               ),
               const SizedBox(height: 14),
               Expanded(
-                child: _tab == 0
-                    ? const _TodosTaskList()
-                    : const _TodosNotesList(),
+                child: PillTabContent(
+                  controller: _pages,
+                  onPageChanged: (value) => setState(() => _tab = value),
+                  children: const [_TodosTaskList(), _TodosNotesList()],
+                ),
               ),
             ],
           ),
@@ -106,90 +116,6 @@ class _TodosScreenState extends ConsumerState<TodosScreen> {
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
     );
   }
-}
-
-class _TabSwitch extends StatelessWidget {
-  const _TabSwitch({required this.selected, required this.onSelected});
-  final int selected;
-  final ValueChanged<int> onSelected;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    height: 50,
-    padding: const EdgeInsets.all(4),
-    decoration: BoxDecoration(
-      color: AppColors.accentSoft,
-      borderRadius: BorderRadius.circular(28),
-    ),
-    child: Stack(
-      children: [
-        AnimatedAlign(
-          alignment: selected == 0
-              ? Alignment.centerLeft
-              : Alignment.centerRight,
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeInOutCubic,
-          child: FractionallySizedBox(
-            widthFactor: 0.5,
-            heightFactor: 1,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: AppColors.textPrimary,
-                borderRadius: BorderRadius.circular(24),
-              ),
-            ),
-          ),
-        ),
-        Row(
-          children: [
-            _Tab(
-              label: 'Tasks',
-              selected: selected == 0,
-              onTap: () => onSelected(0),
-            ),
-            _Tab(
-              label: 'Notes',
-              selected: selected == 1,
-              onTap: () => onSelected(1),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
-}
-
-class _Tab extends StatelessWidget {
-  const _Tab({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Expanded(
-    child: GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        alignment: Alignment.center,
-        duration: const Duration(milliseconds: 120),
-        color: Colors.transparent,
-        child: AnimatedDefaultTextStyle(
-          duration: const Duration(milliseconds: 120),
-          style: TextStyle(
-            fontFamily: 'Poppins',
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: selected ? AppColors.surface : AppColors.textSecondary,
-          ),
-          child: Text(label),
-        ),
-      ),
-    ),
-  );
 }
 
 class _TodosTaskList extends ConsumerWidget {

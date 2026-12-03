@@ -14,6 +14,7 @@ import '../../../providers/database_provider.dart';
 import '../../../services/notification_service.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/dimi_activity_heatmap.dart';
+import '../../../widgets/pill_segmented_control.dart';
 import '../models/youtube_playlist.dart';
 import '../models/youtube_video.dart';
 import '../providers.dart';
@@ -281,95 +282,100 @@ class _PlaylistPageState extends ConsumerState<_PlaylistPage> {
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            // ── App bar ──────────────────────────────────────────────────────
-            SliverAppBar(
-              pinned: true,
-              backgroundColor: AppColors.background,
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-              leading: IconButton(
-                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                onPressed: () => context.pop(),
-              ),
-              actions: [
-                PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_vert_rounded),
-                  onSelected: _onMenuSelected,
-                  itemBuilder: (_) => const [
-                    PopupMenuItem<String>(
-                      value: 'remove',
-                      child: Text('Remove playlist'),
-                    ),
-                  ],
+        child: PillSwipeRegion(
+          tabCount: 3,
+          selected: _filter,
+          onSelected: _switchTab,
+          child: CustomScrollView(
+            slivers: [
+              // ── App bar ──────────────────────────────────────────────────────
+              SliverAppBar(
+                pinned: true,
+                backgroundColor: AppColors.background,
+                surfaceTintColor: Colors.transparent,
+                elevation: 0,
+                leading: IconButton(
+                  icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                  onPressed: () => context.pop(),
                 ),
-              ],
-            ),
-
-            // ── Content ──────────────────────────────────────────────────────
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
-              sliver: SliverList(
-                delegate: SliverChildListDelegate([
-                  // 1. Large header
-                  _Header(
-                    playlist: widget.playlist,
-                    watched: _watchedCount,
-                    total: _totalCount,
-                    ratio: _ratio,
-                    videos: widget.videos,
-                  ),
-                  const SizedBox(height: 12),
-
-                  // 3. Heatmap (unchanged)
-                  _PlaylistHeatmap(videos: widget.videos),
-                  const SizedBox(height: 12),
-
-                  // 4. Reminder controls (just under heatmap)
-                  _PlaylistReminderSection(playlist: widget.playlist),
-                  const SizedBox(height: 14),
-
-                  // 5. Three compact capsule tabs: All / Watched / Unwatched
-                  _TabCapsules(
-                    allCount: _totalCount,
-                    watchedCount: _watchedCount,
-                    unwatchedCount: _unwatchedCount,
-                    selected: _filter,
-                    onSelect: _switchTab,
-                  ),
-                  const SizedBox(height: 6),
-
-                  // 6. Video list with deferred filtering
-                  if (visibleVideos.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 28),
-                      child: Center(
-                        child: Text(
-                          _filter == 1
-                              ? 'No videos watched yet'
-                              : _filter == 2
-                              ? 'All videos are watched!'
-                              : 'No videos',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
+                actions: [
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert_rounded),
+                    onSelected: _onMenuSelected,
+                    itemBuilder: (_) => const [
+                      PopupMenuItem<String>(
+                        value: 'remove',
+                        child: Text('Remove playlist'),
                       ),
-                    )
-                  else
-                    ...List.generate(visibleVideos.length, (i) {
-                      final video = visibleVideos[i];
-                      final isLast = i == visibleVideos.length - 1;
-                      return _VideoRow(
-                        video: video,
-                        effectiveCompleted: _effectiveState(video),
-                        showDivider: !isLast,
-                        onToggle: () => _toggle(video),
-                      );
-                    }),
-                ]),
+                    ],
+                  ),
+                ],
               ),
-            ),
-          ],
+
+              // ── Content ──────────────────────────────────────────────────────
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate([
+                    // 1. Large header
+                    _Header(
+                      playlist: widget.playlist,
+                      watched: _watchedCount,
+                      total: _totalCount,
+                      ratio: _ratio,
+                      videos: widget.videos,
+                    ),
+                    const SizedBox(height: 12),
+
+                    // 3. Heatmap (unchanged)
+                    _PlaylistHeatmap(videos: widget.videos),
+                    const SizedBox(height: 12),
+
+                    // 4. Reminder controls (just under heatmap)
+                    _PlaylistReminderSection(playlist: widget.playlist),
+                    const SizedBox(height: 14),
+
+                    // 5. Three compact capsule tabs: All / Watched / Unwatched
+                    _TabCapsules(
+                      allCount: _totalCount,
+                      watchedCount: _watchedCount,
+                      unwatchedCount: _unwatchedCount,
+                      selected: _filter,
+                      onSelect: _switchTab,
+                    ),
+                    const SizedBox(height: 6),
+
+                    // 6. Video list with deferred filtering
+                    if (visibleVideos.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: Text(
+                            _filter == 1
+                                ? 'No videos watched yet'
+                                : _filter == 2
+                                ? 'All videos are watched!'
+                                : 'No videos',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      )
+                    else
+                      ...List.generate(visibleVideos.length, (i) {
+                        final video = visibleVideos[i];
+                        final isLast = i == visibleVideos.length - 1;
+                        return _VideoRow(
+                          video: video,
+                          effectiveCompleted: _effectiveState(video),
+                          showDivider: !isLast,
+                          onToggle: () => _toggle(video),
+                        );
+                      }),
+                  ]),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

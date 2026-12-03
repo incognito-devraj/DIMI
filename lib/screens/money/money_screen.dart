@@ -15,6 +15,7 @@ import '../../widgets/dimi_add_action_button.dart';
 import '../../widgets/dimi_action_dialog.dart';
 import '../../core/motion/dimi_motion.dart';
 import '../../widgets/pill_segmented_control.dart';
+import '../../widgets/dimi_page_header.dart';
 import '../../widgets_modals/add_expense_sheet.dart';
 import '../../widgets_modals/fixed_dialog.dart';
 
@@ -75,6 +76,7 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
   );
   DateTimeRange? _transactionDateRange;
   final _tooltipOpen = ValueNotifier<bool>(false);
+  final PageController _pages = PageController();
 
   @override
   void initState() {
@@ -88,6 +90,7 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
     _searchController.dispose();
     _searchFocusNode.dispose();
     _tooltipOpen.dispose();
+    _pages.dispose();
     super.dispose();
   }
 
@@ -194,11 +197,35 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
   Widget build(BuildContext context) {
     final allAsync = ref.watch(allTransactionsProvider);
 
+    void selectFinanceTab(int index) {
+      if (_searchActive) return;
+      setState(() {
+        _tabIndex = index;
+        if (index != 1) {
+          _categoryFilters.clear();
+          _searchActive = false;
+          _searchController.clear();
+          _searchQuery = '';
+          _showAddButton = true;
+        }
+      });
+    }
+
+    void animateToFinanceTab(int index) {
+      if (index == _tabIndex) return;
+      _pages.animateToPage(
+        index,
+        duration: DimiMotion.smooth,
+        curve: DimiMotion.transitionCurve,
+      );
+    }
+
     return Scaffold(
       backgroundColor: AppColors.background,
       resizeToAvoidBottomInset: !_searchActive,
       body: NotificationListener<UserScrollNotification>(
         onNotification: (notification) {
+          if (notification.metrics.axis != Axis.vertical) return false;
           final visible = switch (notification.direction) {
             ScrollDirection.reverse => false,
             ScrollDirection.forward => true,
@@ -224,7 +251,7 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
                   // Keep the title row at one height on every finance tab.
                   // The transaction-only action buttons used to make this
                   // row taller, nudging the pill selector down on tab switch.
-                  height: 48,
+                  height: _searchActive ? 44 : 32,
                   child: AnimatedSwitcher(
                     duration: DimiMotion.smooth,
                     reverseDuration: DimiMotion.fast,
@@ -261,19 +288,17 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
                         : Row(
                             key: const ValueKey('finance-header'),
                             children: [
-                              const Text(
-                                'Finance',
-                                style: TextStyle(
-                                  fontFamily: 'Poppins',
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textPrimary,
-                                ),
-                              ),
+                              Text('Finance', style: dimiPageTitleStyle),
                               const Spacer(),
                               if (_tabIndex == 1) ...[
                                 IconButton(
                                   tooltip: 'Filter finance',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 32,
+                                    height: 32,
+                                  ),
+                                  padding: EdgeInsets.zero,
                                   onPressed: () {
                                     final categories = {
                                       ..._allMoneyCategories,
@@ -295,6 +320,12 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
                                 ),
                                 IconButton(
                                   tooltip: 'Search finance',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 32,
+                                    height: 32,
+                                  ),
+                                  padding: EdgeInsets.zero,
                                   onPressed: _openSearch,
                                   icon: const Icon(
                                     Icons.search_rounded,
@@ -307,7 +338,7 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
 
               // ── Tabs ──────────────────────────────────────────────────
               if (!_searchActive) ...[
@@ -320,92 +351,100 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
                     child: PillSegmentedControl(
                       options: _kTabs,
                       selected: _tabIndex,
-                      onSelected: (i) => setState(() {
-                        _tabIndex = i;
-                        if (i != 1) {
-                          _categoryFilters.clear();
-                          _searchActive = false;
-                          _searchController.clear();
-                          _searchQuery = '';
-                          _showAddButton = true;
-                        }
-                      }),
+                      pageController: _pages,
+                      onSelected: animateToFinanceTab,
                     ),
                   ),
                 ),
                 const SizedBox(height: 12),
               ],
 
-              if (_tabIndex == 2)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.screenHorizontal,
-                  ),
-                  child: _FinanceExpenseHeatmap(
-                    transactions: allAsync.maybeWhen(
-                      data: (items) => items,
-                      orElse: () => const <MoneyTransaction>[],
-                    ),
-                    selectedMonth: _transactionMonth ?? DateTime.now(),
-                    tooltipOpen: _tooltipOpen,
-                  ),
-                ),
-              if (_tabIndex == 2) const SizedBox(height: 14),
-
               // ── Content ───────────────────────────────────────────────
-              if (_tabIndex == 1 && !_searchActive)
-                _TransactionFilterToolbar(
-                  selectedType: _transactionTypeFilter,
-                  onTypeSelected: (type) =>
-                      setState(() => _transactionTypeFilter = type),
-                ),
               Expanded(
-                child: ColoredBox(
-                  color: _searchActive ? AppColors.surface : Colors.transparent,
-                  child: LayoutBuilder(
-                    builder: (context, constraints) => ListView(
-                      padding: EdgeInsets.zero,
-                      children: [
-                        allAsync.when(
-                          data: (transactions) => switch (_tabIndex) {
-                            0 => _WalletContent(
-                              transactions: transactions,
-                              onSeeAll: () => setState(() => _tabIndex = 1),
+                child: PillTabContent(
+                  controller: _pages,
+                  onPageChanged: selectFinanceTab,
+                  children: List.generate(_kTabs.length, (tabIndex) {
+                    return ColoredBox(
+                      color: _searchActive
+                          ? AppColors.surface
+                          : Colors.transparent,
+                      child: Column(
+                        children: [
+                          if (tabIndex == 2)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.screenHorizontal,
+                              ),
+                              child: _FinanceExpenseHeatmap(
+                                transactions: allAsync.maybeWhen(
+                                  data: (items) => items,
+                                  orElse: () => const <MoneyTransaction>[],
+                                ),
+                                selectedMonth:
+                                    _transactionMonth ?? DateTime.now(),
+                                tooltipOpen: _tooltipOpen,
+                              ),
                             ),
-                            1 => _TransactionsContent(
-                              transactions: transactions,
-                              categoryFilters: _categoryFilters,
-                              searchQuery: _searchQuery,
-                              typeFilter: _transactionTypeFilter,
-                              selectedMonth: _transactionMonth,
-                              dateRange: _transactionDateRange,
-                              onMonthTap: _openMonthSelector,
-                              onClearSearch: _clearSearch,
-                              availableHeight: constraints.maxHeight,
+                          if (tabIndex == 2) const SizedBox(height: 14),
+                          if (tabIndex == 1 && !_searchActive)
+                            _TransactionFilterToolbar(
+                              selectedType: _transactionTypeFilter,
+                              onTypeSelected: (type) =>
+                                  setState(() => _transactionTypeFilter = type),
                             ),
-                            _ => _OverviewContent(
-                              tooltipOpen: _tooltipOpen,
-                              transactions: transactions,
-                              selectedMonth:
-                                  _transactionMonth ?? DateTime.now(),
-                              onMonthTap: _openMonthSelector,
+                          Expanded(
+                            child: LayoutBuilder(
+                              builder: (context, constraints) => ListView(
+                                padding: EdgeInsets.zero,
+                                children: [
+                                  allAsync.when(
+                                    data: (transactions) => switch (tabIndex) {
+                                      0 => _WalletContent(
+                                        transactions: transactions,
+                                        onSeeAll: () => animateToFinanceTab(1),
+                                      ),
+                                      1 => _TransactionsContent(
+                                        transactions: transactions,
+                                        categoryFilters: _categoryFilters,
+                                        searchQuery: _searchQuery,
+                                        typeFilter: _transactionTypeFilter,
+                                        selectedMonth: _transactionMonth,
+                                        dateRange: _transactionDateRange,
+                                        onMonthTap: _openMonthSelector,
+                                        onClearSearch: _clearSearch,
+                                        availableHeight: constraints.maxHeight,
+                                      ),
+                                      _ => _OverviewContent(
+                                        tooltipOpen: _tooltipOpen,
+                                        transactions: transactions,
+                                        selectedMonth:
+                                            _transactionMonth ?? DateTime.now(),
+                                        onMonthTap: _openMonthSelector,
+                                      ),
+                                    },
+                                    loading: () => const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: AppSpacing.screenHorizontal,
+                                      ),
+                                      child: _SkeletonCard(height: 270),
+                                    ),
+                                    error: (error, _) =>
+                                        Center(child: Text('Error: $error')),
+                                  ),
+                                  SizedBox(
+                                    height: (!_searchActive && _showAddButton)
+                                        ? 80
+                                        : 0,
+                                  ),
+                                ],
+                              ),
                             ),
-                          },
-                          loading: () => const Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: AppSpacing.screenHorizontal,
-                            ),
-                            child: _SkeletonCard(height: 270),
                           ),
-                          error: (error, _) =>
-                              Center(child: Text('Error: $error')),
-                        ),
-                        SizedBox(
-                          height: (!_searchActive && _showAddButton) ? 80 : 0,
-                        ),
-                      ],
-                    ),
-                  ),
+                        ],
+                      ),
+                    );
+                  }),
                 ),
               ),
             ],
