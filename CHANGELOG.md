@@ -1,3 +1,19 @@
+DIMI 2.1.0 - Share progress and plan your routine
+
+WHAT'S NEW
+Circle now keeps friends' shared planner activity in sync as changes arrive, and lets you expand a feed card to see the rest of that day's tasks. Circle requests and feed states update more smoothly.
+
+Planner tasks can now repeat by weekday or calendar date, with a chosen end point. Hold a task to edit it, set recurrence, move it, or delete it. Past days remain protected from new tasks.
+
+Page tabs and navigation now respond to swipes with smoother transitions. Home also shows a download button when DIMI finds a newer version, using the existing in-app updater. Push notifications use DIMI's status-bar icon.
+
+UPDATING DIMI
+From DIMI 2.0.3, open Settings > Updates and tap Check Again to find this release. Download the APK in DIMI and confirm installation in Android. After updating, Home will show the download button when another release is available. Versions older than 2.0.1 need one manual installation before in-app downloads are available.
+
+Thanks for using DIMI!
+
+---
+
 DIMI 2.0.2 - Find people in Circle by username
 
 WHAT'S NEW
