@@ -1,3 +1,15 @@
+DIMI 2.1.4 - Reliable sync with existing reminders
+
+WHAT'S NEW
+Fixed a sync crash that occurred while comparing existing reminders with their Supabase versions. Tasks and reminders can now finish syncing together, including when a phone already has saved reminder rows.
+
+UPDATING DIMI
+Open Settings > Check for Updates and install the update. The app will retry queued changes during its next sync; you can also tap Sync now in Settings > Data & Sync > Sync status.
+
+Thanks for using DIMI!
+
+---
+
 DIMI 2.1.3 - More reliable sync and Circle updates
 
 WHAT'S NEW

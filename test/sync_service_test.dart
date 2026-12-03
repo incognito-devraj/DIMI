@@ -1,4 +1,5 @@
 import 'package:drift/native.dart';
+import 'package:drift/drift.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -7,6 +8,18 @@ import 'package:dimi_app/data/sync/sync_remote_api.dart';
 import 'package:dimi_app/services/sync_service.dart';
 
 void main() {
+  test('manual sync retry maintenance accepts typed SQL parameters', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    await db.localAccountDao.ensureOfflineAccount();
+
+    await db.syncOutboxDao.retryUnresolved(db.activeAccountId);
+    await db.syncOutboxDao.requeueTransportFailures(db.activeAccountId);
+    await db.syncOutboxDao.recoverInterruptedProcessing(db.activeAccountId);
+
+    expect(await db.syncOutboxDao.unresolvedForAccount(db.activeAccountId), isEmpty);
+    await db.close();
+  });
+
   test('offline sync with an empty outbox is a safe no-op', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     await db.localAccountDao.ensureOfflineAccount();
@@ -23,6 +36,14 @@ void main() {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       await db.localAccountDao.ensureOfflineAccount();
       final accountId = db.activeAccountId;
+      await db.into(db.reminders).insert(
+        RemindersCompanion.insert(
+          serverId: const Value('remote-reminder-1'),
+          notificationId: const Value(900),
+          title: 'Existing reminder',
+          dueAt: DateTime(2026, 1, 1),
+        ),
+      );
       final changedTask = db.taskDao.watchAllTodos().skip(1).first;
       final changedFinance = db.moneyDao.watchAllTransactions().skip(1).first;
 

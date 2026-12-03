@@ -472,7 +472,7 @@ class SyncService {
         )
         .get();
     if (rows.isEmpty) return null;
-    return _date(rows.first.read<Object?>('updated_at'));
+    return rows.first.read<DateTime?>('updated_at');
   }
 
   Future<Map<String, dynamic>?> _readLocal(
