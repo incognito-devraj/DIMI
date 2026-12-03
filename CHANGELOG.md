@@ -1,3 +1,15 @@
+DIMI 2.0.3 - Easier in-app updates
+
+WHAT'S NEW
+When an update is available, a download button now appears beside your profile picture on Home. Tap it to open DIMI's existing updater, download the update in the app, and continue to Android's installation confirmation.
+
+UPDATING DIMI
+On DIMI 2.0.2, open Settings > Updates, check for this release, and download it in the app. Once 2.0.3 is installed, Home will show the update button when a newer version is available.
+
+Thanks for using DIMI!
+
+---
+
 DIMI 2.0.2 - Find people in Circle by username
 
 WHAT'S NEW
