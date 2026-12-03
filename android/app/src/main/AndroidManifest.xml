@@ -32,6 +32,11 @@
             android:name="firebase_messaging_installation_id_enabled"
             android:value="true" />
 
+        <!-- Use DIMI's monochrome status-bar glyph for Firebase-rendered pushes. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/dimi_small_status_icon" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

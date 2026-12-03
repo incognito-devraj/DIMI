@@ -126,7 +126,10 @@ Deno.serve(async (request) => {
             notification_id: record.id ?? "",
             route: "/circle/requests",
           },
-          android: { priority: "high", notification: { sound: "default" } },
+          android: {
+            priority: "high",
+            notification: { icon: "dimi_small_status_icon", sound: "default" },
+          },
           apns: { headers: { "apns-priority": "10" }, payload: { aps: { sound: "default" } } },
         } }),
       });
