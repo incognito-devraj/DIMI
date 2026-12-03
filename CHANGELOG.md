@@ -1,3 +1,25 @@
+DIMI 2.2.0 - Shared progress, reliable sync, and a clearer Planner
+
+WHAT'S NEW
+This release brings together the Circle, Planner, sync, and update improvements made since DIMI 2.1.0.
+
+Circle has separate Feed, Leaderboard, and Friends views. The feed shows friends' shared planner activity, puts recent activity first, and lets you expand longer task lists. Search can find Circle accounts and people in your feed. Friends are listed alphabetically, and opening a friend shows their profile, social links, and streak. Add and Remove actions now use clear green and red styling.
+
+Circle activity includes a yearly Average Completion Rate (ACR) beside the activity heatmap. Planner ACR reflects the selected week or month by averaging completion rates across days with planned tasks. Progress sharing controls whether friends can see these statistics. Feed refresh is available on the Circle page.
+
+Planner has Day, Week, and Month views. In Week view, selecting a date shows only that day's tasks, with statistics at the bottom. Month statistics appear above the calendar. The three statistics are Streak, Days Planned, and ACR. A day adds to a streak only when every planned task for that day is complete. Tasks can repeat on selected weekdays or calendar dates, and can be edited, moved, or deleted.
+
+Sync fixes address task upload SQL typing and reminder version comparisons, so queued task and reminder changes can upload together and retry from Sync status. Circle refreshes shared activity as updates arrive and when connectivity returns. Existing Google sign-in and local-first data handling are retained.
+
+Home keeps a compact update check beside the profile photo, with automatic checks refreshed hourly. Navigation supports swiping between pages, and push notifications use DIMI's status-bar icon.
+
+UPDATING DIMI
+Install this update from Settings > Check for Updates. If changes were waiting to upload, open Settings > Data & Sync > Sync status and tap Sync now after updating.
+
+Thanks for using DIMI!
+
+---
+
 DIMI 2.1.5 - Easier update checks
 
 WHAT'S NEW

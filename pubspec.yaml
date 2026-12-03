@@ -4,7 +4,7 @@ homepage: https://github.com/incognito-devraj/DIMI
 repository: https://github.com/incognito-devraj/DIMI
 publish_to: 'none'
 
-version: 2.1.5+37
+version: 2.2.0+40
 
 environment:
   sdk: ^3.13.2
