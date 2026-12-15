@@ -11,11 +11,13 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../../data/database.dart';
 import '../../../data/daos/youtube_playlist_dao.dart';
 import '../../../providers/database_provider.dart';
+import '../../../routing/app_router.dart';
 import '../../../services/notification_service.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/dimi_activity_heatmap.dart';
 import '../../../widgets/pill_segmented_control.dart';
 import '../models/youtube_playlist.dart';
+import '../models/youtube_player_queue.dart';
 import '../models/youtube_video.dart';
 import '../providers.dart';
 import '../widgets/youtube_playlist_widgets.dart';
@@ -142,6 +144,8 @@ YouTubeVideo _toVideo(YoutubeVideo v) => YouTubeVideo(
   durationSeconds: v.durationSeconds,
   isCompleted: v.completed,
   watchedAt: v.watchedAt,
+  lastPositionSeconds: v.lastPositionSeconds,
+  watchedIntervalsJson: v.watchedIntervals,
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -246,6 +250,26 @@ class _PlaylistPageState extends ConsumerState<_PlaylistPage> {
     await ref.read(youtubePlaylistDaoProvider).setCompleted(id, desired);
   }
 
+  void _openVideo(YouTubeVideo video) {
+    final index = widget.videos.indexWhere(
+      (item) => item.videoId == video.videoId,
+    );
+    if (index < 0) return;
+    context.push(
+      AppRoutes.videoDetails,
+      extra: YouTubePlayerQueue(
+        playlistTitle: widget.playlist.title,
+        videos: widget.videos,
+        initialIndex: index,
+      ),
+    );
+  }
+
+  void _resumePlaylist() {
+    final index = widget.videos.indexWhere((video) => !video.isCompleted);
+    if (index >= 0) _openVideo(widget.videos[index]);
+  }
+
   // ── Derived counts (always reflect live DB data + local overrides) ──────────
 
   // Merge live DB state with pending overrides for accurate counts.
@@ -324,6 +348,7 @@ class _PlaylistPageState extends ConsumerState<_PlaylistPage> {
                       total: _totalCount,
                       ratio: _ratio,
                       videos: widget.videos,
+                      onResume: _resumePlaylist,
                     ),
                     const SizedBox(height: 12),
 
@@ -369,6 +394,7 @@ class _PlaylistPageState extends ConsumerState<_PlaylistPage> {
                           effectiveCompleted: _effectiveState(video),
                           showDivider: !isLast,
                           onToggle: () => _toggle(video),
+                          onOpen: () => _openVideo(video),
                         );
                       }),
                   ]),
@@ -560,12 +586,14 @@ class _Header extends StatelessWidget {
     required this.total,
     required this.ratio,
     required this.videos,
+    required this.onResume,
   });
   final YouTubePlaylist playlist;
   final int watched;
   final int total;
   final double ratio;
   final List<YouTubeVideo> videos;
+  final VoidCallback onResume;
 
   @override
   Widget build(BuildContext context) {
@@ -654,6 +682,17 @@ class _Header extends StatelessWidget {
                   ratio: ratio,
                   videos: videos,
                 ),
+                if (videos.any((video) => !video.isCompleted)) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: onResume,
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: const Text('Resume learning'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -2135,12 +2174,14 @@ class _VideoRow extends StatefulWidget {
     required this.effectiveCompleted,
     required this.showDivider,
     required this.onToggle,
+    required this.onOpen,
   });
 
   final YouTubeVideo video;
   final bool effectiveCompleted;
   final bool showDivider;
   final VoidCallback onToggle;
+  final VoidCallback onOpen;
 
   @override
   State<_VideoRow> createState() => _VideoRowState();
@@ -2169,7 +2210,7 @@ class _VideoRowState extends State<_VideoRow> {
       borderRadius: BorderRadius.circular(12),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: widget.onToggle,
+        onTap: widget.onOpen,
         onHighlightChanged: (pressed) => setState(() => _pressing = pressed),
         splashColor: AppColors.accentSoft.withAlpha(90),
         highlightColor: AppColors.accentSoft.withAlpha(45),
@@ -2215,7 +2256,7 @@ class _VideoRowState extends State<_VideoRow> {
                         borderRadius: BorderRadius.circular(10),
                         child: SizedBox(
                           width: 96,
-                          height: 60,
+                          height: 54,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -2339,7 +2380,9 @@ class _VideoRowState extends State<_VideoRow> {
                       const SizedBox(width: 8),
 
                       // Tick circle — purely visual, GestureDetector owns the tap
-                      IgnorePointer(
+                      InkWell(
+                        onTap: widget.onToggle,
+                        customBorder: const CircleBorder(),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 160),
                           width: 28,

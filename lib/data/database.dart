@@ -98,7 +98,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 22;
+  int get schemaVersion => 23;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -173,6 +173,22 @@ class AppDatabase extends _$AppDatabase {
       if (from < 20) await _migrateCirclePlannerSharing();
       if (from < 21) await _migrateCircleSocialProfiles();
       if (from < 22) await _migrateCircleSocialPlatforms();
+      if (from < 23) {
+        final videosTable = await customSelect(
+          "SELECT name FROM sqlite_master WHERE type = 'table' "
+          "AND name = 'youtube_videos'",
+        ).get();
+        if (videosTable.isNotEmpty) {
+          final videoColumns = await customSelect(
+            'PRAGMA table_info(youtube_videos)',
+          ).get();
+          if (!videoColumns.any(
+            (column) => column.data['name'] == 'watched_intervals',
+          )) {
+            await m.addColumn(youtubeVideos, youtubeVideos.watchedIntervals);
+          }
+        }
+      }
     },
   );
 

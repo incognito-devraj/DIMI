@@ -211,6 +211,59 @@ void main() {
 
   tearDown(() => db.close());
 
+  test(
+    'playback progress completes at 90 percent unique watched time',
+    () async {
+      final seed = await _seedAndSync(db, remote, prefs, ctx);
+      await (db.update(db.youtubeVideos)
+            ..where((video) => video.id.equals(seed.videoId)))
+          .write(const YoutubeVideosCompanion(durationSeconds: Value(100)));
+
+      await db.youtubePlaylistDao.savePlaybackProgress(
+        videoId: seed.videoId,
+        positionSeconds: 80,
+        durationSeconds: 100,
+        watchedIntervalsJson: '[[0,45]]',
+      );
+      await db.youtubePlaylistDao.savePlaybackProgress(
+        videoId: seed.videoId,
+        positionSeconds: 45,
+        durationSeconds: 100,
+        watchedIntervalsJson: '[[0,45]]',
+      );
+      var saved = await (db.select(
+        db.youtubeVideos,
+      )..where((video) => video.id.equals(seed.videoId))).getSingle();
+      expect(
+        saved.completed,
+        isFalse,
+        reason: 'replaying the same segment cannot complete a video',
+      );
+      expect(saved.lastPositionSeconds, 45);
+      expect(saved.durationSeconds, 100);
+      expect(saved.watchedIntervals, '[[0.0,45.0]]');
+
+      await db.youtubePlaylistDao.savePlaybackProgress(
+        videoId: seed.videoId,
+        positionSeconds: 90,
+        durationSeconds: 100,
+        watchedIntervalsJson: '[[40,90]]',
+      );
+      saved = await (db.select(
+        db.youtubeVideos,
+      )..where((video) => video.id.equals(seed.videoId))).getSingle();
+      expect(saved.completed, isTrue);
+      expect(saved.watchedAt, isNotNull);
+      expect(saved.watchedIntervals, '[[0.0,90.0]]');
+
+      await _service(db, remote, prefs, ctx).syncNow();
+      final remoteVideo =
+          remote._store['dim_youtube_videos:${seed.videoServerId}']!;
+      expect(remoteVideo['watched_intervals'], '[[0.0,90.0]]');
+      expect(remoteVideo['completed'], isTrue);
+    },
+  );
+
   // ── A. false → true is synced ─────────────────────────────────────────────
 
   test('A: false → true is synced to Supabase', () async {
@@ -581,11 +634,13 @@ void main() {
       dependencyRank: OutboxDependencyRank.video,
     );
     await db.youtubePlaylistDao.setCompleted(seed.videoId, true);
-    final queued = await (db.select(db.syncOutbox)
-          ..where((o) =>
-              o.localRowId.equals(seed.videoId) &
-              o.entityType.equals(OutboxEntity.video)))
-        .getSingle();
+    final queued =
+        await (db.select(db.syncOutbox)..where(
+              (o) =>
+                  o.localRowId.equals(seed.videoId) &
+                  o.entityType.equals(OutboxEntity.video),
+            ))
+            .getSingle();
     expect(queued.operation, OutboxOperation.create);
 
     await _service(db, remote, prefs, ctx).syncNow();
@@ -598,54 +653,61 @@ void main() {
     );
   });
 
-  test('profile pull coerces remote scalars and does not block video sync',
-      () async {
-    final seed = await _seedAndSync(db, remote, prefs, ctx);
-    final profile = <String, dynamic>{
-      'id': 'profile-server-id',
-      'user_id': _fakeUserId,
-      'role': 'Student',
-      'phone': '123',
-      'college': 'DIMI',
-      'semester': '6',
-      'points': '42',
-      'created_at': DateTime.now().toUtc().toIso8601String(),
-      'updated_at': DateTime.now().toUtc().toIso8601String(),
-      'deleted_at': null,
-    };
-    remote.overwrite('dim_profile_data', profile);
+  test(
+    'profile pull coerces remote scalars and does not block video sync',
+    () async {
+      final seed = await _seedAndSync(db, remote, prefs, ctx);
+      final profile = <String, dynamic>{
+        'id': 'profile-server-id',
+        'user_id': _fakeUserId,
+        'role': 'Student',
+        'phone': '123',
+        'college': 'DIMI',
+        'semester': '6',
+        'points': '42',
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+        'deleted_at': null,
+      };
+      remote.overwrite('dim_profile_data', profile);
 
-    await db.youtubePlaylistDao.setCompleted(seed.videoId, true);
-    await _service(db, remote, prefs, ctx).syncNow();
+      await db.youtubePlaylistDao.setCompleted(seed.videoId, true);
+      await _service(db, remote, prefs, ctx).syncNow();
 
-    final localProfile = await (db.select(db.profileData)
-          ..where((p) => p.localAccountId.equals(db.activeAccountId)))
-        .getSingle();
-    expect(localProfile.points, 42);
-    expect(
-      remote._store['dim_youtube_videos:${seed.videoServerId}']!['completed'],
-      isTrue,
-    );
-  });
+      final localProfile = await (db.select(
+        db.profileData,
+      )..where((p) => p.localAccountId.equals(db.activeAccountId))).getSingle();
+      expect(localProfile.points, 42);
+      expect(
+        remote._store['dim_youtube_videos:${seed.videoServerId}']!['completed'],
+        isTrue,
+      );
+    },
+  );
 
   test('profile edits update the existing Supabase profile row', () async {
-    await db.profileDao.upsertProfile(const ProfileTableCompanion(
-      name: Value('First Name'),
-      role: Value('Student'),
-      college: Value('First College'),
-    ));
+    await db.profileDao.upsertProfile(
+      const ProfileTableCompanion(
+        name: Value('First Name'),
+        role: Value('Student'),
+        college: Value('First College'),
+      ),
+    );
     await _service(db, remote, prefs, ctx).syncNow();
 
-    final profileRows = remote._store.entries
-        .where((entry) => entry.key.startsWith('dim_profile_data:'));
+    final profileRows = remote._store.entries.where(
+      (entry) => entry.key.startsWith('dim_profile_data:'),
+    );
     expect(profileRows, hasLength(1));
     final profileId = profileRows.single.key.split(':').last;
 
-    await db.profileDao.upsertProfile(const ProfileTableCompanion(
-      name: Value('Updated Name'),
-      role: Value('Graduate'),
-      college: Value('Updated College'),
-    ));
+    await db.profileDao.upsertProfile(
+      const ProfileTableCompanion(
+        name: Value('Updated Name'),
+        role: Value('Graduate'),
+        college: Value('Updated College'),
+      ),
+    );
     await _service(db, remote, prefs, ctx).syncNow();
 
     final updated = remote._store['dim_profile_data:$profileId']!;

@@ -7,6 +7,7 @@ import '../tables/youtube_videos.dart';
 import '../sync/sync_version_protocol.dart';
 import '../sync/sync_timestamp.dart';
 import 'sync_outbox_dao.dart';
+import '../../features/youtube_playlist/models/video_watch_intervals.dart';
 
 part 'youtube_playlist_dao.g.dart';
 
@@ -172,8 +173,7 @@ class YoutubePlaylistDao extends DatabaseAccessor<AppDatabase>
           // The natural key is (playlist_local_id, youtube_video_id), not the
           // local integer id. Update the existing row explicitly so metadata
           // refreshes cannot create a duplicate or lose local progress.
-          await (update(youtubeVideos)
-                ..where((v) => v.id.equals(previous.id)))
+          await (update(youtubeVideos)..where((v) => v.id.equals(previous.id)))
               .write(metadata.copyWith(id: Value(previous.id)));
         }
         final savedVideo =
@@ -207,7 +207,9 @@ class YoutubePlaylistDao extends DatabaseAccessor<AppDatabase>
               ..where((v) => v.id.equals(videoId) & v.deletedAt.isNull()))
             .getSingleOrNull();
     if (before == null) {
-      debugPrint('[DIMI youtube completion] DAO missing video localId=$videoId');
+      debugPrint(
+        '[DIMI youtube completion] DAO missing video localId=$videoId',
+      );
       return;
     }
     final owned =
@@ -270,17 +272,96 @@ class YoutubePlaylistDao extends DatabaseAccessor<AppDatabase>
       localMutationAt: video.updatedAt,
       dependencyRank: OutboxDependencyRank.video,
     );
-    final outbox = await (db.select(db.syncOutbox)
-          ..where((o) =>
-              o.localAccountId.equals(db.activeAccountId) &
-              o.entityType.equals(OutboxEntity.video) &
-              o.localRowId.equals(video.id)))
-        .getSingleOrNull();
+    final outbox =
+        await (db.select(db.syncOutbox)..where(
+              (o) =>
+                  o.localAccountId.equals(db.activeAccountId) &
+                  o.entityType.equals(OutboxEntity.video) &
+                  o.localRowId.equals(video.id),
+            ))
+            .getSingleOrNull();
     debugPrint(
       '[DIMI youtube completion] DAO outbox localId=${video.id} '
       'account=${db.activeAccountId} entity=${outbox?.entityType} '
       'operation=${outbox?.operation} serverId=${outbox?.serverId} '
       'state=${outbox?.state} base=${outbox?.baseRemoteUpdatedAt}',
+    );
+  }
+
+  /// Persists the current position and the union of uniquely watched ranges.
+  /// The player reports only short, continuous playing intervals; seeks and
+  /// paused time are therefore never counted as watched time.
+  Future<void> savePlaybackProgress({
+    required int videoId,
+    required int positionSeconds,
+    required int durationSeconds,
+    required String watchedIntervalsJson,
+  }) async {
+    final before =
+        await (select(youtubeVideos)..where(
+              (video) => video.id.equals(videoId) & video.deletedAt.isNull(),
+            ))
+            .getSingleOrNull();
+    if (before == null) return;
+    final owned =
+        await (select(youtubeVideos).join([
+              innerJoin(
+                youtubePlaylists,
+                youtubePlaylists.id.equalsExp(youtubeVideos.playlistLocalId),
+              ),
+            ])..where(
+              youtubeVideos.id.equals(videoId) &
+                  youtubePlaylists.localAccountId.equals(db.activeAccountId) &
+                  youtubePlaylists.deletedAt.isNull(),
+            ))
+            .getSingleOrNull();
+    if (owned == null) return;
+
+    final intervals = VideoWatchIntervals.fromJson(before.watchedIntervals)
+        .merge(VideoWatchIntervals.fromJson(watchedIntervalsJson));
+    final duration = durationSeconds > 0
+        ? durationSeconds
+        : before.durationSeconds;
+    final watchedSeconds = intervals.roundedWatchedSeconds;
+    final reachedThreshold =
+        duration > 0 && watchedSeconds >= (duration * 0.9).ceil();
+    final completed = before.completed || reachedThreshold;
+    final now = SyncVersionProtocol.localMutationTimestamp(
+      now: DateTime.now().toUtc(),
+      previousLocalUpdatedAt: before.updatedAt,
+    );
+    final safePosition =
+        (duration > 0
+                ? positionSeconds.clamp(0, duration)
+                : positionSeconds.clamp(0, 86400))
+            .toInt();
+    await (update(
+      youtubeVideos,
+    )..where((video) => video.id.equals(videoId))).write(
+      YoutubeVideosCompanion(
+        durationSeconds: Value(duration),
+        lastPositionSeconds: Value(safePosition),
+        watchedIntervals: Value(intervals.toJson()),
+        completed: Value(completed),
+        watchedAt: Value(
+          completed ? (before.watchedAt ?? now) : before.watchedAt,
+        ),
+        progressUpdatedAt: Value(now),
+        updatedAt: Value(now),
+      ),
+    );
+    final saved = await (select(
+      youtubeVideos,
+    )..where((video) => video.id.equals(videoId))).getSingle();
+    await db.syncOutboxDao.enqueue(
+      localAccountId: db.activeAccountId,
+      entityType: OutboxEntity.video,
+      localRowId: videoId,
+      operation: OutboxOperation.update,
+      serverId: saved.serverId,
+      baseRemoteUpdatedAt: _remoteVersion(before),
+      localMutationAt: saved.updatedAt,
+      dependencyRank: OutboxDependencyRank.video,
     );
   }
 
@@ -302,15 +383,16 @@ class YoutubePlaylistDao extends DatabaseAccessor<AppDatabase>
   }
 
   Future<bool> hasUncompletedVideos(int playlistId) async {
-    final row = await (select(youtubeVideos)
-          ..where(
-            (video) =>
-                video.playlistLocalId.equals(playlistId) &
-                video.deletedAt.isNull() &
-                video.completed.equals(false),
-          )
-          ..limit(1))
-        .getSingleOrNull();
+    final row =
+        await (select(youtubeVideos)
+              ..where(
+                (video) =>
+                    video.playlistLocalId.equals(playlistId) &
+                    video.deletedAt.isNull() &
+                    video.completed.equals(false),
+              )
+              ..limit(1))
+            .getSingleOrNull();
     return row != null;
   }
 

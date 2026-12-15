@@ -5189,6 +5189,18 @@ class $YoutubeVideosTable extends YoutubeVideos
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _watchedIntervalsMeta = const VerificationMeta(
+    'watchedIntervals',
+  );
+  @override
+  late final GeneratedColumn<String> watchedIntervals = GeneratedColumn<String>(
+    'watched_intervals',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -5249,6 +5261,7 @@ class $YoutubeVideosTable extends YoutubeVideos
     completed,
     watchedAt,
     lastPositionSeconds,
+    watchedIntervals,
     createdAt,
     updatedAt,
     progressUpdatedAt,
@@ -5370,6 +5383,15 @@ class $YoutubeVideosTable extends YoutubeVideos
         ),
       );
     }
+    if (data.containsKey('watched_intervals')) {
+      context.handle(
+        _watchedIntervalsMeta,
+        watchedIntervals.isAcceptableOrUnknown(
+          data['watched_intervals']!,
+          _watchedIntervalsMeta,
+        ),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -5466,6 +5488,10 @@ class $YoutubeVideosTable extends YoutubeVideos
         DriftSqlType.int,
         data['${effectivePrefix}last_position_seconds'],
       )!,
+      watchedIntervals: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}watched_intervals'],
+      )!,
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}created_at'],
@@ -5508,6 +5534,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
   final bool completed;
   final DateTime? watchedAt;
   final int lastPositionSeconds;
+  final String watchedIntervals;
   final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime? progressUpdatedAt;
@@ -5526,6 +5553,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
     required this.completed,
     this.watchedAt,
     required this.lastPositionSeconds,
+    required this.watchedIntervals,
     required this.createdAt,
     required this.updatedAt,
     this.progressUpdatedAt,
@@ -5553,6 +5581,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
       map['watched_at'] = Variable<DateTime>(watchedAt);
     }
     map['last_position_seconds'] = Variable<int>(lastPositionSeconds);
+    map['watched_intervals'] = Variable<String>(watchedIntervals);
     map['created_at'] = Variable<DateTime>(createdAt);
     map['updated_at'] = Variable<DateTime>(updatedAt);
     if (!nullToAbsent || progressUpdatedAt != null) {
@@ -5585,6 +5614,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
           ? const Value.absent()
           : Value(watchedAt),
       lastPositionSeconds: Value(lastPositionSeconds),
+      watchedIntervals: Value(watchedIntervals),
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
       progressUpdatedAt: progressUpdatedAt == null && nullToAbsent
@@ -5617,6 +5647,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
       lastPositionSeconds: serializer.fromJson<int>(
         json['lastPositionSeconds'],
       ),
+      watchedIntervals: serializer.fromJson<String>(json['watchedIntervals']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
       progressUpdatedAt: serializer.fromJson<DateTime?>(
@@ -5642,6 +5673,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
       'completed': serializer.toJson<bool>(completed),
       'watchedAt': serializer.toJson<DateTime?>(watchedAt),
       'lastPositionSeconds': serializer.toJson<int>(lastPositionSeconds),
+      'watchedIntervals': serializer.toJson<String>(watchedIntervals),
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
       'progressUpdatedAt': serializer.toJson<DateTime?>(progressUpdatedAt),
@@ -5663,6 +5695,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
     bool? completed,
     Value<DateTime?> watchedAt = const Value.absent(),
     int? lastPositionSeconds,
+    String? watchedIntervals,
     DateTime? createdAt,
     DateTime? updatedAt,
     Value<DateTime?> progressUpdatedAt = const Value.absent(),
@@ -5683,6 +5716,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
     completed: completed ?? this.completed,
     watchedAt: watchedAt.present ? watchedAt.value : this.watchedAt,
     lastPositionSeconds: lastPositionSeconds ?? this.lastPositionSeconds,
+    watchedIntervals: watchedIntervals ?? this.watchedIntervals,
     createdAt: createdAt ?? this.createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
     progressUpdatedAt: progressUpdatedAt.present
@@ -5719,6 +5753,9 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
       lastPositionSeconds: data.lastPositionSeconds.present
           ? data.lastPositionSeconds.value
           : this.lastPositionSeconds,
+      watchedIntervals: data.watchedIntervals.present
+          ? data.watchedIntervals.value
+          : this.watchedIntervals,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       progressUpdatedAt: data.progressUpdatedAt.present
@@ -5744,6 +5781,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
           ..write('completed: $completed, ')
           ..write('watchedAt: $watchedAt, ')
           ..write('lastPositionSeconds: $lastPositionSeconds, ')
+          ..write('watchedIntervals: $watchedIntervals, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('progressUpdatedAt: $progressUpdatedAt, ')
@@ -5767,6 +5805,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
     completed,
     watchedAt,
     lastPositionSeconds,
+    watchedIntervals,
     createdAt,
     updatedAt,
     progressUpdatedAt,
@@ -5789,6 +5828,7 @@ class YoutubeVideo extends DataClass implements Insertable<YoutubeVideo> {
           other.completed == this.completed &&
           other.watchedAt == this.watchedAt &&
           other.lastPositionSeconds == this.lastPositionSeconds &&
+          other.watchedIntervals == this.watchedIntervals &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt &&
           other.progressUpdatedAt == this.progressUpdatedAt &&
@@ -5809,6 +5849,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
   final Value<bool> completed;
   final Value<DateTime?> watchedAt;
   final Value<int> lastPositionSeconds;
+  final Value<String> watchedIntervals;
   final Value<DateTime> createdAt;
   final Value<DateTime> updatedAt;
   final Value<DateTime?> progressUpdatedAt;
@@ -5827,6 +5868,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
     this.completed = const Value.absent(),
     this.watchedAt = const Value.absent(),
     this.lastPositionSeconds = const Value.absent(),
+    this.watchedIntervals = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.progressUpdatedAt = const Value.absent(),
@@ -5846,6 +5888,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
     this.completed = const Value.absent(),
     this.watchedAt = const Value.absent(),
     this.lastPositionSeconds = const Value.absent(),
+    this.watchedIntervals = const Value.absent(),
     required DateTime createdAt,
     required DateTime updatedAt,
     this.progressUpdatedAt = const Value.absent(),
@@ -5870,6 +5913,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
     Expression<bool>? completed,
     Expression<DateTime>? watchedAt,
     Expression<int>? lastPositionSeconds,
+    Expression<String>? watchedIntervals,
     Expression<DateTime>? createdAt,
     Expression<DateTime>? updatedAt,
     Expression<DateTime>? progressUpdatedAt,
@@ -5890,6 +5934,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
       if (watchedAt != null) 'watched_at': watchedAt,
       if (lastPositionSeconds != null)
         'last_position_seconds': lastPositionSeconds,
+      if (watchedIntervals != null) 'watched_intervals': watchedIntervals,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (progressUpdatedAt != null) 'progress_updated_at': progressUpdatedAt,
@@ -5911,6 +5956,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
     Value<bool>? completed,
     Value<DateTime?>? watchedAt,
     Value<int>? lastPositionSeconds,
+    Value<String>? watchedIntervals,
     Value<DateTime>? createdAt,
     Value<DateTime>? updatedAt,
     Value<DateTime?>? progressUpdatedAt,
@@ -5930,6 +5976,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
       completed: completed ?? this.completed,
       watchedAt: watchedAt ?? this.watchedAt,
       lastPositionSeconds: lastPositionSeconds ?? this.lastPositionSeconds,
+      watchedIntervals: watchedIntervals ?? this.watchedIntervals,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       progressUpdatedAt: progressUpdatedAt ?? this.progressUpdatedAt,
@@ -5979,6 +6026,9 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
     if (lastPositionSeconds.present) {
       map['last_position_seconds'] = Variable<int>(lastPositionSeconds.value);
     }
+    if (watchedIntervals.present) {
+      map['watched_intervals'] = Variable<String>(watchedIntervals.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
@@ -6010,6 +6060,7 @@ class YoutubeVideosCompanion extends UpdateCompanion<YoutubeVideo> {
           ..write('completed: $completed, ')
           ..write('watchedAt: $watchedAt, ')
           ..write('lastPositionSeconds: $lastPositionSeconds, ')
+          ..write('watchedIntervals: $watchedIntervals, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('progressUpdatedAt: $progressUpdatedAt, ')
@@ -11048,6 +11099,7 @@ typedef $$YoutubeVideosTableCreateCompanionBuilder =
       Value<bool> completed,
       Value<DateTime?> watchedAt,
       Value<int> lastPositionSeconds,
+      Value<String> watchedIntervals,
       required DateTime createdAt,
       required DateTime updatedAt,
       Value<DateTime?> progressUpdatedAt,
@@ -11068,6 +11120,7 @@ typedef $$YoutubeVideosTableUpdateCompanionBuilder =
       Value<bool> completed,
       Value<DateTime?> watchedAt,
       Value<int> lastPositionSeconds,
+      Value<String> watchedIntervals,
       Value<DateTime> createdAt,
       Value<DateTime> updatedAt,
       Value<DateTime?> progressUpdatedAt,
@@ -11167,6 +11220,11 @@ class $$YoutubeVideosTableFilterComposer
 
   ColumnFilters<int> get lastPositionSeconds => $composableBuilder(
     column: $table.lastPositionSeconds,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get watchedIntervals => $composableBuilder(
+    column: $table.watchedIntervals,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -11283,6 +11341,11 @@ class $$YoutubeVideosTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get watchedIntervals => $composableBuilder(
+    column: $table.watchedIntervals,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
@@ -11384,6 +11447,11 @@ class $$YoutubeVideosTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get watchedIntervals => $composableBuilder(
+    column: $table.watchedIntervals,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
 
@@ -11463,6 +11531,7 @@ class $$YoutubeVideosTableTableManager
                 Value<bool> completed = const Value.absent(),
                 Value<DateTime?> watchedAt = const Value.absent(),
                 Value<int> lastPositionSeconds = const Value.absent(),
+                Value<String> watchedIntervals = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
                 Value<DateTime?> progressUpdatedAt = const Value.absent(),
@@ -11481,6 +11550,7 @@ class $$YoutubeVideosTableTableManager
                 completed: completed,
                 watchedAt: watchedAt,
                 lastPositionSeconds: lastPositionSeconds,
+                watchedIntervals: watchedIntervals,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
                 progressUpdatedAt: progressUpdatedAt,
@@ -11501,6 +11571,7 @@ class $$YoutubeVideosTableTableManager
                 Value<bool> completed = const Value.absent(),
                 Value<DateTime?> watchedAt = const Value.absent(),
                 Value<int> lastPositionSeconds = const Value.absent(),
+                Value<String> watchedIntervals = const Value.absent(),
                 required DateTime createdAt,
                 required DateTime updatedAt,
                 Value<DateTime?> progressUpdatedAt = const Value.absent(),
@@ -11519,6 +11590,7 @@ class $$YoutubeVideosTableTableManager
                 completed: completed,
                 watchedAt: watchedAt,
                 lastPositionSeconds: lastPositionSeconds,
+                watchedIntervals: watchedIntervals,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
                 progressUpdatedAt: progressUpdatedAt,

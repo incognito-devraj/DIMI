@@ -24,6 +24,7 @@ import '../screens/auth/login_screen.dart';
 import '../features/youtube_playlist/data/mock_youtube_playlist.dart';
 import '../features/youtube_playlist/models/youtube_playlist.dart';
 import '../features/youtube_playlist/models/youtube_video.dart';
+import '../features/youtube_playlist/models/youtube_player_queue.dart';
 import '../features/youtube_playlist/screens/playlist_details_screen.dart';
 import '../features/youtube_playlist/screens/video_details_screen.dart';
 import '../features/circle/screens/circle_screen.dart';
@@ -241,11 +242,17 @@ final GoRouter appRouter = GoRouter(
       path: AppRoutes.videoDetails,
       pageBuilder: (context, state) => _slide(
         state,
-        VideoDetailsScreen(
-          video: state.extra is YouTubeVideo
-              ? state.extra! as YouTubeVideo
-              : mockYouTubePlaylist.currentVideo,
-        ),
+        state.extra is YouTubePlayerQueue
+            ? VideoDetailsScreen(
+                video: (state.extra! as YouTubePlayerQueue)
+                    .videos[(state.extra! as YouTubePlayerQueue).initialIndex],
+                queue: state.extra! as YouTubePlayerQueue,
+              )
+            : VideoDetailsScreen(
+                video: state.extra is YouTubeVideo
+                    ? state.extra! as YouTubeVideo
+                    : mockYouTubePlaylist.currentVideo,
+              ),
       ),
     ),
 

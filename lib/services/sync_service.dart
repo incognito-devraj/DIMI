@@ -1139,6 +1139,11 @@ final _specs = <String, _SyncSpec>{
       preserveOnRemoteApply: true,
     ),
     _Field(
+      'watched_intervals',
+      'watched_intervals',
+      preserveOnRemoteApply: true,
+    ),
+    _Field(
       'progress_updated_at',
       'progress_updated_at',
       date: true,
