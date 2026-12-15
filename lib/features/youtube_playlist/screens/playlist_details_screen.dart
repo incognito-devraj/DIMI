@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../../core/motion/dimi_motion.dart';
 import '../../../data/database.dart';
 import '../../../data/daos/youtube_playlist_dao.dart';
 import '../../../providers/database_provider.dart';
@@ -231,7 +232,7 @@ class _PlaylistPageState extends ConsumerState<_PlaylistPage> {
     final id = video.localId!;
     final current = _effectiveState(video);
     final desired = !current;
-    final confirmed = await _showPlaylistConfirmationSheet(
+    final confirmed = await showYoutubePlaylistConfirmationSheet(
       context,
       title: desired ? 'Mark as watched?' : 'Mark as unwatched?',
       message: desired
@@ -338,68 +339,81 @@ class _PlaylistPageState extends ConsumerState<_PlaylistPage> {
 
               // ── Content ──────────────────────────────────────────────────────
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                sliver: SliverToBoxAdapter(
+                  child: _Header(
+                    playlist: widget.playlist,
+                    watched: _watchedCount,
+                    total: _totalCount,
+                    ratio: _ratio,
+                    videos: widget.videos,
+                    onResume: _resumePlaylist,
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
-                    // 1. Large header
-                    _Header(
-                      playlist: widget.playlist,
-                      watched: _watchedCount,
-                      total: _totalCount,
-                      ratio: _ratio,
-                      videos: widget.videos,
-                      onResume: _resumePlaylist,
-                    ),
-                    const SizedBox(height: 12),
-
-                    // 3. Heatmap (unchanged)
                     _PlaylistHeatmap(videos: widget.videos),
                     const SizedBox(height: 12),
-
-                    // 4. Reminder controls (just under heatmap)
                     _PlaylistReminderSection(playlist: widget.playlist),
-                    const SizedBox(height: 14),
-
-                    // 5. Three compact capsule tabs: All / Watched / Unwatched
-                    _TabCapsules(
+                  ]),
+                ),
+              ),
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: _PinnedTabsDelegate(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _TabCapsules(
                       allCount: _totalCount,
                       watchedCount: _watchedCount,
                       unwatchedCount: _unwatchedCount,
                       selected: _filter,
                       onSelect: _switchTab,
                     ),
-                    const SizedBox(height: 6),
-
-                    // 6. Video list with deferred filtering
-                    if (visibleVideos.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 28),
-                        child: Center(
-                          child: Text(
-                            _filter == 1
-                                ? 'No videos watched yet'
-                                : _filter == 2
-                                ? 'All videos are watched!'
-                                : 'No videos',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ),
-                      )
-                    else
-                      ...List.generate(visibleVideos.length, (i) {
-                        final video = visibleVideos[i];
-                        final isLast = i == visibleVideos.length - 1;
-                        return _VideoRow(
-                          video: video,
-                          effectiveCompleted: _effectiveState(video),
-                          showDivider: !isLast,
-                          onToggle: () => _toggle(video),
-                          onOpen: () => _openVideo(video),
-                        );
-                      }),
-                  ]),
+                  ),
                 ),
               ),
+              if (visibleVideos.isEmpty)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+                  sliver: SliverToBoxAdapter(
+                    child: Center(
+                      child: Text(
+                        _filter == 1
+                            ? 'No videos watched yet'
+                            : _filter == 2
+                            ? 'All videos are watched!'
+                            : 'No videos',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate((context, i) {
+                      final video = visibleVideos[i];
+                      return YouTubePlaylistVideoRow(
+                        video: video,
+                        effectiveCompleted: _effectiveState(video),
+                        showDivider: i < visibleVideos.length - 1,
+                        onToggle: () => _toggle(video),
+                        onOpen: () => _openVideo(video),
+                      );
+                    }, childCount: visibleVideos.length),
+                  ),
+                ),
+              if (visibleVideos.length <= 5)
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: MediaQuery.sizeOf(context).height * .7,
+                  ),
+                ),
             ],
           ),
         ),
@@ -414,7 +428,7 @@ class _PlaylistPageState extends ConsumerState<_PlaylistPage> {
   }
 
   Future<void> _removePlaylist() async {
-    final confirmed = await _showPlaylistConfirmationSheet(
+    final confirmed = await showYoutubePlaylistConfirmationSheet(
       context,
       title: 'Remove playlist?',
       message:
@@ -446,139 +460,6 @@ String _fmt(Duration d) => d.inHours > 0
 // 1. Header  — full-width thumbnail, title + meta below, description hidden
 // ─────────────────────────────────────────────────────────────────────────────
 
-Future<bool?> _showPlaylistConfirmationSheet(
-  BuildContext context, {
-  required String title,
-  required String message,
-  required String confirmLabel,
-  bool destructive = false,
-}) {
-  return showModalBottomSheet<bool>(
-    context: context,
-    backgroundColor: Colors.transparent,
-    barrierColor: Colors.black54,
-    isScrollControlled: true,
-    sheetAnimationStyle: const AnimationStyle(
-      duration: Duration(milliseconds: 220),
-      reverseDuration: Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    ),
-    builder: (sheetContext) => SafeArea(
-      minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(32),
-          border: Border.all(color: AppColors.divider),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.textPrimary.withAlpha(20),
-              blurRadius: 28,
-              offset: const Offset(0, 12),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: AppColors.divider,
-                  borderRadius: BorderRadius.circular(5),
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
-            Text(
-              title,
-              style: const TextStyle(
-                fontFamily: 'Poppins',
-                fontSize: 19,
-                fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 7),
-            Text(
-              message,
-              style: const TextStyle(
-                fontFamily: 'Poppins',
-                fontSize: 13,
-                height: 1.35,
-                color: AppColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: _PlaylistSheetButton(
-                    label: 'Cancel',
-                    onPressed: () => Navigator.pop(sheetContext, false),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _PlaylistSheetButton(
-                    label: confirmLabel,
-                    primary: true,
-                    destructive: destructive,
-                    onPressed: () => Navigator.pop(sheetContext, true),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-class _PlaylistSheetButton extends StatelessWidget {
-  const _PlaylistSheetButton({
-    required this.label,
-    required this.onPressed,
-    this.primary = false,
-    this.destructive = false,
-  });
-
-  final String label;
-  final VoidCallback onPressed;
-  final bool primary;
-  final bool destructive;
-
-  @override
-  Widget build(BuildContext context) => FilledButton(
-    onPressed: onPressed,
-    style: FilledButton.styleFrom(
-      backgroundColor: destructive
-          ? AppColors.danger
-          : primary
-          ? AppColors.accent
-          : AppColors.accentSoft,
-      foregroundColor: destructive || primary
-          ? AppColors.surface
-          : AppColors.textPrimary,
-      elevation: 0,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-      shape: const StadiumBorder(),
-      textStyle: const TextStyle(
-        fontFamily: 'Poppins',
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-    child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-  );
-}
-
 class _Header extends StatelessWidget {
   const _Header({
     required this.playlist,
@@ -601,7 +482,7 @@ class _Header extends StatelessWidget {
     final totalDur = Duration(seconds: p.totalDurationSeconds);
 
     return Container(
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(30),
@@ -614,15 +495,15 @@ class _Header extends StatelessWidget {
           ClipRRect(
             borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
             child: AspectRatio(
-              aspectRatio: 16 / 9,
+              aspectRatio: 2.2,
               child: PlaylistThumbnail(label: p.thumbnailUrl, large: true),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
 
           // ── Title ───────────────────────────────────────────────────────────
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -636,7 +517,7 @@ class _Header extends StatelessWidget {
                     height: 1.1,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 4),
 
                 // ── Channel row ─────────────────────────────────────────────────────
                 Row(
@@ -673,7 +554,7 @@ class _Header extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 6),
 
                 // ── Compact progress summary ────────────────────────────────────────
                 _ProgressCard(
@@ -684,12 +565,22 @@ class _Header extends StatelessWidget {
                 ),
                 if (videos.any((video) => !video.isCompleted)) ...[
                   const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
+                  Align(
+                    alignment: Alignment.center,
                     child: FilledButton.icon(
                       onPressed: onResume,
                       icon: const Icon(Icons.play_arrow_rounded),
                       label: const Text('Resume learning'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.textPrimary,
+                        foregroundColor: AppColors.surface,
+                        minimumSize: const Size(0, 48),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 12,
+                        ),
+                        shape: const StadiumBorder(),
+                      ),
                     ),
                   ),
                 ],
@@ -853,7 +744,7 @@ class _ProgressDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(width: 1, height: 60, color: AppColors.divider);
+    return Container(width: 1, height: 52, color: AppColors.divider);
   }
 }
 
@@ -924,8 +815,8 @@ class _ProgressRing extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 58,
-      height: 58,
+      width: 50,
+      height: 50,
       child: CustomPaint(
         painter: _RingPainter(ratio: ratio),
         child: Center(
@@ -2070,6 +1961,33 @@ class _ReminderRow extends StatelessWidget {
 //    style: cream track, active tab = black rounded pill, inactive = plain text
 // ─────────────────────────────────────────────────────────────────────────────
 
+class _PinnedTabsDelegate extends SliverPersistentHeaderDelegate {
+  const _PinnedTabsDelegate({required this.child});
+
+  final Widget child;
+
+  @override
+  double get minExtent => 64;
+
+  @override
+  double get maxExtent => 64;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => Container(
+    color: AppColors.background,
+    alignment: Alignment.center,
+    child: child,
+  );
+
+  @override
+  bool shouldRebuild(covariant _PinnedTabsDelegate oldDelegate) =>
+      oldDelegate.child != child;
+}
+
 class _TabCapsules extends StatelessWidget {
   const _TabCapsules({
     required this.allCount,
@@ -2093,27 +2011,53 @@ class _TabCapsules extends StatelessWidget {
         color: AppColors.accentSoft,
         borderRadius: BorderRadius.circular(32),
       ),
-      child: Row(
-        children: [
-          _SegTab(
-            label: 'All',
-            count: allCount,
-            active: selected == 0,
-            onTap: () => onSelect(0),
-          ),
-          _SegTab(
-            label: 'Watched',
-            count: watchedCount,
-            active: selected == 1,
-            onTap: () => onSelect(1),
-          ),
-          _SegTab(
-            label: 'Unwatched',
-            count: unwatchedCount,
-            active: selected == 2,
-            onTap: () => onSelect(2),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final tabWidth = constraints.maxWidth / 3;
+          return SizedBox(
+            height: 48,
+            child: Stack(
+              children: [
+                AnimatedPositioned(
+                  duration: DimiMotion.smooth,
+                  curve: DimiMotion.transitionCurve,
+                  left: tabWidth * selected.clamp(0, 2).toDouble(),
+                  top: 0,
+                  bottom: 0,
+                  width: tabWidth,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: AppColors.textPrimary,
+                      borderRadius: BorderRadius.circular(28),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    _SegTab(
+                      label: 'All',
+                      count: allCount,
+                      active: selected == 0,
+                      onTap: () => onSelect(0),
+                    ),
+                    _SegTab(
+                      label: 'Watched',
+                      count: watchedCount,
+                      active: selected == 1,
+                      onTap: () => onSelect(1),
+                    ),
+                    _SegTab(
+                      label: 'Unwatched',
+                      count: unwatchedCount,
+                      active: selected == 2,
+                      onTap: () => onSelect(2),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -2136,24 +2080,19 @@ class _SegTab extends StatelessWidget {
   Widget build(BuildContext context) {
     return Expanded(
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeInOut,
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          decoration: BoxDecoration(
-            color: active ? AppColors.textPrimary : Colors.transparent,
-            borderRadius: BorderRadius.circular(28),
-          ),
-          child: Text(
-            '$label $count',
-            textAlign: TextAlign.center,
+        child: Center(
+          child: AnimatedDefaultTextStyle(
+            duration: DimiMotion.smooth,
+            curve: DimiMotion.transitionCurve,
             style: TextStyle(
               fontFamily: 'Inter',
               fontSize: 12,
               fontWeight: FontWeight.w700,
               color: active ? Colors.white : AppColors.textSecondary,
             ),
+            child: Text('$label ($count)', textAlign: TextAlign.center),
           ),
         ),
       ),
@@ -2167,266 +2106,3 @@ class _SegTab extends StatelessWidget {
 //    • Watched: warm amber tint, dimmed thumbnail, amber check overlay
 //    • Tap anywhere: instant feedback via onTapDown — no perceptible lag
 // ─────────────────────────────────────────────────────────────────────────────
-
-class _VideoRow extends StatefulWidget {
-  const _VideoRow({
-    required this.video,
-    required this.effectiveCompleted,
-    required this.showDivider,
-    required this.onToggle,
-    required this.onOpen,
-  });
-
-  final YouTubeVideo video;
-  final bool effectiveCompleted;
-  final bool showDivider;
-  final VoidCallback onToggle;
-  final VoidCallback onOpen;
-
-  @override
-  State<_VideoRow> createState() => _VideoRowState();
-}
-
-class _VideoRowState extends State<_VideoRow> {
-  // Press-highlight — flips true on tapDown, false on tapUp/cancel
-  bool _pressing = false;
-
-  static const _watchedBg = Color(0xFFFFF3E0); // amber tint when watched
-  static const _defaultBg = Color(0xFFFFFFFF); // clean white when unwatched
-  static const _pressedBg = Color(0xFFF5EFE4); // subtle press feedback
-
-  Color get _bgColor {
-    if (_pressing) return _pressedBg;
-    return widget.effectiveCompleted ? _watchedBg : _defaultBg;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final completed = widget.effectiveCompleted;
-    final video = widget.video;
-
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: widget.onOpen,
-        onHighlightChanged: (pressed) => setState(() => _pressing = pressed),
-        splashColor: AppColors.accentSoft.withAlpha(90),
-        highlightColor: AppColors.accentSoft.withAlpha(45),
-        child: Ink(
-          decoration: BoxDecoration(color: _bgColor),
-          // onTapDown fires before onTap — gives instant visual response
-          /* onTapDown: (_) => setState(() => _pressing = true),
-      onTapUp: (_) {
-        setState(() => _pressing = false);
-        widget.onToggle();
-      },
-      onTapCancel: () => setState(() => _pressing = false), */
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOut,
-            decoration: BoxDecoration(
-              color: _bgColor,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 8,
-                    horizontal: 6,
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      // Position number
-                      SizedBox(
-                        width: 20,
-                        child: Text(
-                          '${video.position}',
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.labelSmall,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-
-                      // Thumbnail
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: SizedBox(
-                          width: 96,
-                          height: 54,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              // Slightly dim when watched
-                              ColorFiltered(
-                                colorFilter: completed
-                                    ? const ColorFilter.matrix([
-                                        0.72,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0.72,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0.72,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        1,
-                                        0,
-                                      ])
-                                    : const ColorFilter.matrix([
-                                        1,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        1,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        1,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        1,
-                                        0,
-                                      ]),
-                                child: PlaylistThumbnail(
-                                  label: video.thumbnailUrl,
-                                ),
-                              ),
-
-                              // Duration badge
-                              Positioned(
-                                right: 3,
-                                bottom: 3,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black87,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    formatDuration(video.duration),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 8,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-
-                      // Title + sub-line
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              video.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall
-                                  ?.copyWith(
-                                    color: completed
-                                        ? AppColors.textSecondary
-                                        : AppColors.textPrimary,
-                                  ),
-                            ),
-                            const SizedBox(height: 3),
-                            // Watched date when done, duration when not
-                            if (completed && video.watchedAt != null)
-                              Text(
-                                DateFormat('MMM d, yyyy')
-                                    .format(video.watchedAt!),
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(
-                                      color: AppColors.accent.withAlpha(200),
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                              )
-                            else
-                              Text(
-                                formatDuration(video.duration),
-                                style: Theme.of(context).textTheme.labelSmall,
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-
-                      // Tick circle — purely visual, GestureDetector owns the tap
-                      InkWell(
-                        onTap: widget.onToggle,
-                        customBorder: const CircleBorder(),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: completed
-                                ? AppColors.accent
-                                : Colors.transparent,
-                            border: Border.all(
-                              color: completed
-                                  ? AppColors.accent
-                                  : const Color(0xFFCCCCCC),
-                              width: 2,
-                            ),
-                          ),
-                          child: completed
-                              ? const Icon(
-                                  Icons.check_rounded,
-                                  size: 16,
-                                  color: Colors.white,
-                                )
-                              : const SizedBox.shrink(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                if (widget.showDivider)
-                  Divider(
-                    height: 1,
-                    thickness: 0.5,
-                    color: completed
-                        ? AppColors.accent.withAlpha(55)
-                        : AppColors.divider,
-                    indent: 32,
-                    endIndent: 0,
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
