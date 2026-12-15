@@ -67,6 +67,9 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
   bool get _canAutoComplete =>
       _knownDuration > 0 && _watchedSeconds >= (_knownDuration * 0.9).ceil();
 
+  // YouTube requires WebView embeds to identify the hosting app.
+  static const _youtubeAppReferrer = 'https://com.dimi.dimi_app/';
+
   @override
   void initState() {
     super.initState();
@@ -145,7 +148,7 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
     if (mounted) setState(() {});
     await controller.loadHtmlString(
       _playerHtml(),
-      baseUrl: 'https://www.youtube.com',
+      baseUrl: _youtubeAppReferrer,
     );
   }
 
@@ -154,6 +157,7 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
     final start = _position.floor().clamp(0, _currentVideo.durationSeconds);
     return '''<!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <style>html,body,#player{width:100%;height:100%;margin:0;padding:0;background:#000;overflow:hidden}iframe{border:0}</style>
 </head><body><div id="player"></div><script>
 let player;
@@ -161,7 +165,7 @@ function emit(type, extra={}) { try { DIMIPlayer.postMessage(JSON.stringify({typ
 function onYouTubeIframeAPIReady() {
   player = new YT.Player('player', {
     width:'100%', height:'100%', videoId:$id,
-    playerVars:{autoplay:0,controls:1,fs:0,playsinline:1,rel:0,enablejsapi:1,origin:'https://www.youtube.com'},
+    playerVars:{autoplay:0,controls:1,fs:0,playsinline:1,rel:0,enablejsapi:1,origin:'https://com.dimi.dimi_app',widget_referrer:'$_youtubeAppReferrer'},
     events:{onReady:function(){ if($start>0) player.seekTo($start,true); emit('ready'); setInterval(tick,1000); },
       onStateChange:function(e){ emit('state',{state:e.data}); },
       onError:function(e){ emit('error',{code:e.data}); }}
@@ -236,9 +240,15 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
           setState(() {
             _youtubeError = code;
             _loading = false;
-            _failure = (code == 101 || code == 150)
-                ? 'This video does not allow playback inside other apps.'
-                : 'YouTube could not play this video. It may be unavailable or restricted.';
+            _failure = switch (code) {
+              101 ||
+              150 ||
+              152 => 'This video does not allow playback inside other apps.',
+              153 => 'YouTube could not verify DIMI as the player host. Please retry or watch on YouTube.',
+              100 => 'This video is unavailable or private.',
+              2 => 'This video has an invalid YouTube ID.',
+              _ => 'YouTube could not play this video. It may be unavailable or restricted.',
+            };
           });
           break;
       }
@@ -354,7 +364,7 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
                 style: Theme.of(sheetContext).textTheme.titleLarge,
               ),
               const SizedBox(height: 10),
-              for (var i = _index; i < _queue.length; i++)
+              for (var i = 0; i < _queue.length; i++)
                 _queueTile(sheetContext, i),
             ],
           ),
@@ -530,8 +540,7 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
-                for (var i = _index; i < _queue.length; i++)
-                  _queueTile(context, i),
+                for (var i = 0; i < _queue.length; i++) _queueTile(context, i),
               ],
               const SizedBox(height: 18),
               Text('Notes', style: Theme.of(context).textTheme.titleMedium),
@@ -563,7 +572,8 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
   }
 
   Widget _buildPlayer(BuildContext context, {bool fullscreen = false}) {
-    final embeddingRestricted = _youtubeError == 101 || _youtubeError == 150;
+    final embeddingRestricted =
+        _youtubeError == 101 || _youtubeError == 150 || _youtubeError == 152;
     return AspectRatio(
       aspectRatio: fullscreen ? MediaQuery.sizeOf(context).aspectRatio : 16 / 9,
       child: Stack(
