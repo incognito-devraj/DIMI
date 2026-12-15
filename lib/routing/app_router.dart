@@ -240,9 +240,9 @@ final GoRouter appRouter = GoRouter(
     ),
     GoRoute(
       path: AppRoutes.videoDetails,
-      pageBuilder: (context, state) => _slide(
-        state,
-        state.extra is YouTubePlayerQueue
+      pageBuilder: (context, state) => CustomTransitionPage<void>(
+        key: state.pageKey,
+        child: state.extra is YouTubePlayerQueue
             ? VideoDetailsScreen(
                 video: (state.extra! as YouTubePlayerQueue)
                     .videos[(state.extra! as YouTubePlayerQueue).initialIndex],
@@ -253,6 +253,22 @@ final GoRouter appRouter = GoRouter(
                     ? state.extra! as YouTubeVideo
                     : mockYouTubePlaylist.currentVideo,
               ),
+        transitionDuration: DimiMotion.smooth,
+        reverseTransitionDuration: DimiMotion.smooth,
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final smooth = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: smooth,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: .94, end: 1).animate(smooth),
+              child: child,
+            ),
+          );
+        },
       ),
     ),
 
