@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,11 +8,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../../../data/daos/youtube_playlist_dao.dart';
 import '../../../providers/database_provider.dart';
 import '../../../theme/app_theme.dart';
-import '../../../widgets/section_card.dart';
 import '../models/video_watch_intervals.dart';
 import '../models/youtube_player_queue.dart';
 import '../models/youtube_video.dart';
@@ -31,41 +32,66 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
     with WidgetsBindingObserver {
   late WebViewController _webViewController;
   late YoutubePlaylistDao _playlistDao;
+  late ScrollController _queueScrollController;
   late int _index;
   late VideoWatchIntervals _intervals;
   Timer? _loadTimeout;
-  Timer? _feedbackTimer;
+  Timer? _videoRevealTimer;
   DateTime _lastPersistedAt = DateTime.fromMillisecondsSinceEpoch(0);
   double? _lastPlayerTime;
   double _position = 0;
   double _playerDuration = 0;
+  double _playbackRate = 1;
+  List<double> _availablePlaybackRates = const [1];
   bool _isPlaying = false;
   bool _controllerReady = false;
   bool _playerReady = false;
-  bool _loading = true;
+  bool _videoRevealed = false;
   bool _isFullscreen = false;
   bool _manualCompleted = false;
-  bool _controlsVisible = false;
-  bool _feedbackVisible = true;
+  final Map<String, bool> _completionOverrides = {};
   String? _failure;
   int? _youtubeError;
-  String? _seekFeedback;
-  bool _feedbackOnLeft = false;
 
   YouTubeVideo get _currentVideo =>
       widget.queue?.videos[_index] ?? widget.video;
 
   List<YouTubeVideo> get _queue => widget.queue?.videos ?? [widget.video];
 
-  bool get _hasPrevious => _index > 0;
   bool get _hasNext => _index + 1 < _queue.length;
   int get _knownDuration => _playerDuration.round().clamp(0, 86400) > 0
       ? _playerDuration.round()
       : _currentVideo.durationSeconds;
   int get _watchedSeconds => _intervals.roundedWatchedSeconds;
-  bool get _isCompleted => _manualCompleted || _currentVideo.isCompleted;
   bool get _canAutoComplete =>
       _knownDuration > 0 && _watchedSeconds >= (_knownDuration * 0.9).ceil();
+
+  double _estimatedQueueRowHeight(YouTubeVideo video) {
+    final lines = (video.title.length / 27).ceil().clamp(1, 2).toInt();
+    final titleHeight =
+        lines * 21 + (video.isCompleted && video.watchedAt != null ? 18 : 0);
+    return (17 + (titleHeight > 54 ? titleHeight : 54)).toDouble();
+  }
+
+  double _queueOffsetBefore(int itemIndex) => _queue
+      .take(itemIndex.clamp(0, _queue.length))
+      .fold<double>(
+        0,
+        (offset, video) => offset + _estimatedQueueRowHeight(video),
+      );
+
+  void _scrollQueueToNextVideo() {
+    if (!_queueScrollController.hasClients) return;
+    final offset = _queueOffsetBefore(_index + 1)
+        .clamp(0.0, _queueScrollController.position.maxScrollExtent);
+    unawaited(
+      _queueScrollController.animateTo(
+        offset,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ),
+    );
+  }
 
   // YouTube requires WebView embeds to identify the hosting app.
   static const _youtubeAppReferrer = 'https://com.dimi.dimi_app/';
@@ -80,6 +106,9 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
         : widget.queue!.initialIndex
               .clamp(0, widget.queue!.videos.length - 1)
               .toInt();
+    _queueScrollController = ScrollController(
+      initialScrollOffset: _queueOffsetBefore(_index + 1),
+    );
     _manualCompleted = _currentVideo.isCompleted;
     _intervals = VideoWatchIntervals.fromJson(
       _currentVideo.watchedIntervalsJson,
@@ -90,9 +119,10 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
 
   @override
   void dispose() {
+    _queueScrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _loadTimeout?.cancel();
-    _feedbackTimer?.cancel();
+    _videoRevealTimer?.cancel();
     unawaited(_saveProgress());
     unawaited(_restoreSystemUi());
     super.dispose();
@@ -109,22 +139,26 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
 
   Future<void> _createPlayer() async {
     _loadTimeout?.cancel();
+    _videoRevealTimer?.cancel();
+    _videoRevealed = false;
     _loadTimeout = Timer(const Duration(seconds: 22), () {
       if (!mounted || _playerReady || _failure != null) return;
       setState(() {
-        _loading = false;
         _failure = 'The YouTube player could not be loaded. Check your connection and try again.';
       });
     });
     _playerReady = false;
     _controllerReady = false;
-    _loading = true;
     _failure = null;
     _youtubeError = null;
     _lastPlayerTime = null;
     _isPlaying = false;
 
     final controller = WebViewController();
+    if (controller.platform is AndroidWebViewController) {
+      await (controller.platform as AndroidWebViewController)
+          .setMediaPlaybackRequiresUserGesture(false);
+    }
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
     await controller.setBackgroundColor(Colors.black);
     await controller.addJavaScriptChannel(
@@ -136,7 +170,6 @@ class _VideoDetailsScreenState extends ConsumerState<VideoDetailsScreen>
         onWebResourceError: (error) {
           if (error.isForMainFrame == true && mounted && !_playerReady) {
             setState(() {
-              _loading = false;
               _failure = 'The YouTube player could not be reached. Check your connection.';
             });
           }
@@ -165,14 +198,18 @@ function emit(type, extra={}) { try { DIMIPlayer.postMessage(JSON.stringify({typ
 function onYouTubeIframeAPIReady() {
   player = new YT.Player('player', {
     width:'100%', height:'100%', videoId:$id,
-    playerVars:{autoplay:0,controls:1,fs:0,playsinline:1,rel:0,enablejsapi:1,origin:'https://com.dimi.dimi_app',widget_referrer:'$_youtubeAppReferrer'},
-    events:{onReady:function(){ if($start>0) player.seekTo($start,true); emit('ready'); setInterval(tick,1000); },
-      onStateChange:function(e){ emit('state',{state:e.data}); },
-      onError:function(e){ emit('error',{code:e.data}); }}
+    playerVars:{autoplay:1,controls:1,disablekb:0,fs:1,playsinline:1,rel:0,iv_load_policy:3,cc_load_policy:0,enablejsapi:1,origin:'https://com.dimi.dimi_app',widget_referrer:'$_youtubeAppReferrer'},
+    events:{onReady:function(){ if($start>0) player.seekTo($start,true); emit('ready'); reportRates(); setInterval(tick,1000); player.playVideo(); },
+      onStateChange:function(e){ emit('state',{state:e.data}); reportRates(); },
+      onError:function(e){ emit('error',{code:e.data}); },
+      onAutoplayBlocked:function(){ emit('autoplayBlocked'); }}
   });
 }
-function tick(){ if(!player || !player.getCurrentTime) return; try { emit('time',{state:player.getPlayerState(),time:player.getCurrentTime(),duration:player.getDuration()||0}); } catch (_) {} }
+function tick(){ if(!player || !player.getCurrentTime) return; try { emit('time',{state:player.getPlayerState(),time:player.getCurrentTime(),duration:player.getDuration()||0,rate:player.getPlaybackRate()}); } catch (_) {} }
+function reportRates(){ if(player) emit('rates',{rates:player.getAvailablePlaybackRates()||[1]}); }
+function seekTo(seconds,resume){ if(!player) return; player.seekTo(Math.max(0,Math.min(player.getDuration()||86400,seconds)),true); if(resume) player.playVideo(); }
 function seekBy(delta){ if(player) player.seekTo(Math.max(0,Math.min(player.getDuration()||86400,player.getCurrentTime()+delta)),true); }
+function setRate(value){ if(player) player.setPlaybackRate(value); }
 function setPlaying(value){ if(!player) return; value ? player.playVideo() : player.pauseVideo(); }
 function cueVideo(id,start){ if(player) player.cueVideoById({videoId:id,startSeconds:start||0}); }
 function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startSeconds:start||0}); }
@@ -190,7 +227,6 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
           _loadTimeout?.cancel();
           setState(() {
             _playerReady = true;
-            _loading = false;
             _failure = null;
           });
           break;
@@ -198,6 +234,10 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
           final state = (decoded['state'] as num?)?.toInt();
           if (state == 1) {
             _isPlaying = true;
+            _videoRevealTimer?.cancel();
+            _videoRevealTimer = Timer(const Duration(milliseconds: 180), () {
+              if (mounted) setState(() => _videoRevealed = true);
+            });
           } else {
             _isPlaying = false;
             // Do not bridge pause, buffering, or ended gaps when measuring
@@ -227,6 +267,8 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
           _lastPlayerTime = current;
           _position = current;
           if (duration > 0) _playerDuration = duration;
+          final rate = (decoded['rate'] as num?)?.toDouble();
+          if (rate != null && rate.isFinite) _playbackRate = rate;
           if (_canAutoComplete && !_manualCompleted) {
             unawaited(_saveProgress());
           }
@@ -235,11 +277,31 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
           }
           setState(() {});
           break;
+        case 'rates':
+          final rates = decoded['rates'];
+          if (rates is List) {
+            final parsed = rates
+                .whereType<num>()
+                .map((rate) => rate.toDouble())
+                .where((rate) => rate.isFinite && rate > 0)
+                .toList();
+            if (parsed.isNotEmpty) {
+              setState(() => _availablePlaybackRates = parsed);
+            }
+          }
+          break;
+        case 'autoplayBlocked':
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Tap Play to continue this video.')),
+            );
+          }
+          break;
         case 'error':
           final code = (decoded['code'] as num?)?.toInt();
           setState(() {
             _youtubeError = code;
-            _loading = false;
+            _playerReady = false;
             _failure = switch (code) {
               101 ||
               150 ||
@@ -273,19 +335,38 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
         watchedIntervalsJson: intervals,
       );
       if (shouldComplete && mounted && _currentVideo.localId == id) {
-        setState(() => _manualCompleted = true);
+        setState(() {
+          _manualCompleted = true;
+          _completionOverrides[video.videoId] = true;
+        });
       }
     } catch (_) {
       // Keep in-memory progress alive; the next checkpoint or route exit retries.
     }
   }
 
-  Future<void> _markDone() async {
-    final id = _currentVideo.localId;
-    if (id == null || _isCompleted) return;
-    await _saveProgress();
-    await _playlistDao.setCompleted(id, true);
-    if (mounted) setState(() => _manualCompleted = true);
+  Future<void> _toggleQueueCompletion(YouTubeVideo video) async {
+    final id = video.localId;
+    if (id == null) return;
+    final current = _completionOverrides[video.videoId] ?? video.isCompleted;
+    final desired = !current;
+    final confirmed = await showYoutubePlaylistConfirmationSheet(
+      context,
+      title: desired ? 'Mark as watched?' : 'Mark as unwatched?',
+      message: desired
+          ? 'Mark "${video.title}" as watched?'
+          : 'Mark "${video.title}" as unwatched?',
+      confirmLabel: desired ? 'Mark as watched' : 'Mark as unwatched',
+      destructive: !desired,
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _completionOverrides[video.videoId] = desired;
+      if (video.videoId == _currentVideo.videoId) {
+        _manualCompleted = desired;
+      }
+    });
+    await _playlistDao.setCompleted(id, desired);
   }
 
   Future<void> _playNextAfterEnd() async {
@@ -305,12 +386,16 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
       _intervals = VideoWatchIntervals.fromJson(next.watchedIntervalsJson);
       _position = next.lastPositionSeconds.toDouble();
       _playerDuration = next.durationSeconds.toDouble();
-      _manualCompleted = next.isCompleted;
+      _manualCompleted = _completionOverrides[next.videoId] ?? next.isCompleted;
       _lastPlayerTime = null;
       _isPlaying = false;
       _failure = null;
       _youtubeError = null;
+      _videoRevealed = false;
     });
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _scrollQueueToNextVideo(),
+    );
     if (!_playerReady) {
       await _createPlayer();
       return;
@@ -319,59 +404,21 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
     final seconds = next.lastPositionSeconds.clamp(0, next.durationSeconds);
     final function = autoplay ? 'loadVideo' : 'cueVideo';
     await _webViewController.runJavaScript('$function($safeId,$seconds);');
+    if (autoplay) {
+      await _webViewController.runJavaScript('setPlaying(true);');
+    }
   }
 
-  Future<void> _seekBy(int seconds) async {
+  Future<void> _seekRelative(int seconds) async {
+    if (_playerReady) {
+      await _webViewController.runJavaScript('seekBy($seconds);');
+    }
+  }
+
+  Future<void> _setPlaybackRate(double rate) async {
     if (!_playerReady) return;
-    await _webViewController.runJavaScript('seekBy($seconds);');
-  }
-
-  void _doubleTapSeek(bool left) {
-    final change = left ? -10 : 10;
-    unawaited(_seekBy(change));
-    setState(() {
-      _feedbackOnLeft = left;
-      _seekFeedback = left ? '−10s' : '+10s';
-      _feedbackVisible = true;
-    });
-    _feedbackTimer?.cancel();
-    _feedbackTimer = Timer(const Duration(milliseconds: 650), () {
-      if (!mounted) return;
-      setState(() => _feedbackVisible = false);
-      _feedbackTimer = Timer(const Duration(milliseconds: 220), () {
-        if (mounted) setState(() => _seekFeedback = null);
-      });
-    });
-  }
-
-  Future<void> _showQueue() async {
-    if (_queue.length < 2) return;
-    final selected = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AppColors.background,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.sizeOf(sheetContext).height * 0.65,
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Text(
-                'Playlist queue',
-                style: Theme.of(sheetContext).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 10),
-              for (var i = 0; i < _queue.length; i++)
-                _queueTile(sheetContext, i),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (selected != null) await _selectVideo(selected);
+    await _webViewController.runJavaScript('setRate($rate);');
+    if (mounted) setState(() => _playbackRate = rate);
   }
 
   Future<void> _togglePlayback() async {
@@ -384,18 +431,23 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
       await _leaveFullscreen();
       return;
     }
-    await SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     if (mounted) setState(() => _isFullscreen = true);
+    await Future.wait([
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]),
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
+    ]);
   }
 
   Future<void> _leaveFullscreen() async {
     if (!_isFullscreen) return;
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+    ]);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     if (mounted) setState(() => _isFullscreen = false);
-    await _restoreSystemUi();
   }
 
   Future<void> _restoreSystemUi() async {
@@ -451,392 +503,327 @@ function loadVideo(id,start){ if(player) player.loadVideoById({videoId:id,startS
         body: SafeArea(
           top: !_isFullscreen,
           bottom: !_isFullscreen,
-          child: _isFullscreen
-              ? _buildPlayer(context, fullscreen: true)
-              : _buildPage(context),
+          child: LayoutBuilder(
+            builder: (context, c) {
+              final compact = _isFullscreen;
+              final controls = compact ? 0.0 : (_failure == null ? 68.0 : 96.0);
+              final titleHeight = compact ? 0.0 : 64.0;
+              final vh = compact ? c.maxHeight : (c.maxWidth - 16) * 9 / 16;
+              final side = compact ? 0.0 : 8.0;
+              final playerTop = compact ? 0.0 : titleHeight;
+              final headerEnd = compact
+                  ? c.maxHeight
+                  : titleHeight + vh + controls;
+              return Stack(
+                children: [
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: headerEnd,
+                    child: ColoredBox(
+                      color: compact ? Colors.black : AppColors.background,
+                    ),
+                  ),
+                  Positioned.fill(
+                    top: compact ? 0 : headerEnd,
+                    child: Offstage(
+                      offstage: compact,
+                      child: _buildScrollableContent(context, 8),
+                    ),
+                  ),
+                  if (!compact)
+                    Positioned(
+                      top: 4,
+                      left: 24,
+                      right: 24,
+                      height: titleHeight - 8,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text.rich(
+                          TextSpan(
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                            children: [
+                              TextSpan(
+                                text: '${_currentVideo.position + 1}. ',
+                                style: const TextStyle(
+                                  color: AppColors.textPrimary,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              TextSpan(text: _currentVideo.title),
+                            ],
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    top: playerTop,
+                    left: side,
+                    right: side,
+                    bottom: compact ? 0 : null,
+                    height: compact ? null : vh,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(compact ? 0 : 12),
+                      child: Hero(
+                        tag: 'youtube-video-${_currentVideo.videoId}',
+                        flightShuttleBuilder:
+                            (
+                              flightContext,
+                              animation,
+                              flightDirection,
+                              fromHeroContext,
+                              toHeroContext,
+                            ) => const ClipRRect(
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(12),
+                              ),
+                              child: ColoredBox(color: Colors.black),
+                            ),
+                        child: _buildPlayerSurface(context),
+                      ),
+                    ),
+                  ),
+                  if (!compact)
+                    Positioned(
+                      top: playerTop + vh,
+                      left: side,
+                      right: side,
+                      height: controls,
+                      child: _buildPlaybackControls(context),
+                    ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildPage(BuildContext context) {
-    final video = _currentVideo;
-    return Column(
-      children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: _buildPlayer(context),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                video.title,
-                style: Theme.of(context).textTheme.titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Video ${video.position}  ·  ${formatDuration(Duration(seconds: _knownDuration))}',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 12),
-              _buildProgress(context),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  IconButton.outlined(
-                    tooltip: 'Previous video',
-                    onPressed: _hasPrevious
-                        ? () => _selectVideo(_index - 1)
-                        : null,
-                    icon: const Icon(Icons.skip_previous_rounded),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.outlined(
-                    tooltip: 'Play or pause',
-                    onPressed: _playerReady ? _togglePlayback : null,
-                    icon: Icon(
-                      _isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.outlined(
-                    tooltip: 'Next video',
-                    onPressed: _hasNext
-                        ? () => _selectVideo(_index + 1, autoplay: true)
-                        : null,
-                    icon: const Icon(Icons.skip_next_rounded),
-                  ),
-                  const Spacer(),
-                  IconButton.outlined(
-                    tooltip: 'Fullscreen',
-                    onPressed: _toggleFullscreen,
-                    icon: const Icon(Icons.fullscreen_rounded),
-                  ),
-                  const SizedBox(width: 8),
-                  if (!_isCompleted)
-                    FilledButton.tonalIcon(
-                      onPressed: video.localId == null ? null : _markDone,
-                      icon: const Icon(Icons.check_rounded, size: 18),
-                      label: const Text('Mark done'),
-                    )
-                  else
-                    const Icon(
-                      Icons.check_circle_rounded,
-                      color: AppColors.accent,
-                    ),
-                ],
-              ),
-              if (_queue.length > 1) ...[
-                const SizedBox(height: 22),
-                Text(
-                  'Playlist queue',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                for (var i = 0; i < _queue.length; i++) _queueTile(context, i),
-              ],
-              const SizedBox(height: 18),
-              Text('Notes', style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 8),
-              SectionCard(
-                color: const Color(0xFFFBFAF7),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(
-                      Icons.notes_rounded,
-                      color: AppColors.textSecondary,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Write your notes here...\n(Only for you)',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildPlayer(BuildContext context, {bool fullscreen = false}) {
-    final embeddingRestricted =
-        _youtubeError == 101 || _youtubeError == 150 || _youtubeError == 152;
-    return AspectRatio(
-      aspectRatio: fullscreen ? MediaQuery.sizeOf(context).aspectRatio : 16 / 9,
-      child: Stack(
-        fit: StackFit.expand,
+  Widget _buildScrollableContent(BuildContext context, double top) {
+    if (_queue.length <= 1) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, top, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_controllerReady && _failure == null)
-            WebViewWidget(controller: _webViewController)
-          else
-            Container(color: Colors.black),
-          if (_loading)
-            const ColoredBox(
-              color: Color(0x88000000),
-              child: Center(
-                child: CircularProgressIndicator(color: Colors.white),
-              ),
+          Text(
+            'Playlist Queue',
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: ListView.builder(
+              controller: _queueScrollController,
+              padding: const EdgeInsets.only(bottom: 20),
+              itemCount: _queue.length,
+              itemBuilder: (context, index) => _queueTile(context, index),
             ),
-          if (_failure != null)
-            Container(
-              color: const Color(0xFF111111),
-              padding: const EdgeInsets.all(20),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.ondemand_video_rounded,
-                      color: Colors.white70,
-                      size: 38,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      _failure!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: embeddingRestricted
-                              ? _watchOnYouTube
-                              : _retry,
-                          icon: Icon(
-                            embeddingRestricted
-                                ? Icons.open_in_new_rounded
-                                : Icons.refresh_rounded,
-                          ),
-                          label: Text(
-                            embeddingRestricted ? 'Watch on YouTube' : 'Retry',
-                          ),
-                        ),
-                        if (!embeddingRestricted)
-                          TextButton(
-                            onPressed: _watchOnYouTube,
-                            child: const Text('Open YouTube'),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          if (_seekFeedback != null)
-            Align(
-              alignment: _feedbackOnLeft
-                  ? Alignment.centerLeft
-                  : Alignment.centerRight,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 22),
-                child: AnimatedOpacity(
-                  opacity: _feedbackVisible ? 1 : 0,
-                  duration: const Duration(milliseconds: 180),
-                  child: AnimatedScale(
-                    scale: _feedbackVisible ? 1 : 0.8,
-                    duration: const Duration(milliseconds: 180),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(30),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        child: Text(
-                          _seekFeedback!,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          if (!_loading && _failure == null) ...[
-            Positioned(
-              left: 0,
-              top: 26,
-              bottom: 48,
-              width: MediaQuery.sizeOf(context).width * 0.22,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: () =>
-                    setState(() => _controlsVisible = !_controlsVisible),
-                onDoubleTap: () => _doubleTapSeek(true),
-                child: const SizedBox.expand(),
-              ),
-            ),
-            Positioned(
-              right: 0,
-              top: 26,
-              bottom: 48,
-              width: MediaQuery.sizeOf(context).width * 0.22,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: () =>
-                    setState(() => _controlsVisible = !_controlsVisible),
-                onDoubleTap: () => _doubleTapSeek(false),
-                child: const SizedBox.expand(),
-              ),
-            ),
-          ],
-          if (_controlsVisible && fullscreen)
-            Positioned.fill(
-              child: IgnorePointer(
-                ignoring: false,
-                child: Stack(
-                  children: [
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: IconButton.filledTonal(
-                        onPressed: _leaveFullscreen,
-                        icon: const Icon(Icons.fullscreen_exit_rounded),
-                      ),
-                    ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 8,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          IconButton.filledTonal(
-                            onPressed: _hasPrevious
-                                ? () => _selectVideo(_index - 1)
-                                : null,
-                            icon: const Icon(Icons.skip_previous_rounded),
-                          ),
-                          const SizedBox(width: 10),
-                          IconButton.filledTonal(
-                            onPressed: _togglePlayback,
-                            icon: Icon(
-                              _isPlaying
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          IconButton.filledTonal(
-                            onPressed: _hasNext
-                                ? () => _selectVideo(_index + 1, autoplay: true)
-                                : null,
-                            icon: const Icon(Icons.skip_next_rounded),
-                          ),
-                          const SizedBox(width: 10),
-                          IconButton.filledTonal(
-                            onPressed: _showQueue,
-                            icon: const Icon(Icons.queue_music_rounded),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          if (_controlsVisible && !fullscreen)
-            Positioned(
-              top: 6,
-              right: 6,
-              child: IconButton.filledTonal(
-                onPressed: _toggleFullscreen,
-                icon: const Icon(Icons.fullscreen_rounded),
-              ),
-            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildProgress(BuildContext context) {
-    final duration = _knownDuration;
-    final fraction = duration <= 0
-        ? 0.0
-        : (_watchedSeconds / duration).clamp(0.0, 1.0);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildPlayerSurface(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Row(
-          children: [
-            const Icon(
-              Icons.school_outlined,
-              size: 18,
-              color: AppColors.textSecondary,
+        if (_controllerReady)
+          WebViewWidget(controller: _webViewController)
+        else
+          const ColoredBox(color: Colors.black),
+        IgnorePointer(
+          child: AnimatedOpacity(
+            opacity: _videoRevealed ? 0 : 1,
+            duration: const Duration(milliseconds: 420),
+            curve: Curves.easeOutCubic,
+            child: ColoredBox(
+              color: const Color(0xFF101010),
+              child: Center(
+                child: _failure == null
+                    ? const SizedBox.square(
+                        dimension: 34,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: AppColors.accent,
+                        ),
+                      )
+                    : const Icon(
+                        Icons.ondemand_video_rounded,
+                        color: Colors.white54,
+                        size: 42,
+                      ),
+              ),
             ),
-            const SizedBox(width: 7),
-            Text(
-              'Unique watched time',
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
-            const Spacer(),
-            Text(
-              '${formatDuration(Duration(seconds: _watchedSeconds))} / ${formatDuration(Duration(seconds: duration))}',
-              style: Theme.of(context).textTheme.labelMedium,
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: LinearProgressIndicator(
-            value: fraction,
-            minHeight: 7,
-            backgroundColor: AppColors.divider,
-            valueColor: const AlwaysStoppedAnimation(AppColors.accent),
           ),
         ),
       ],
     );
   }
 
+  Widget _buildPlaybackControls(BuildContext context) {
+    final restricted =
+        _youtubeError == 101 || _youtubeError == 150 || _youtubeError == 152;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+      child: Column(
+        children: [
+          if (_failure != null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _failure!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: AppColors.danger),
+                  ),
+                ),
+                TextButton(
+                  onPressed: restricted ? _watchOnYouTube : _retry,
+                  child: Text(restricted ? 'Watch on YouTube' : 'Retry'),
+                ),
+              ],
+            ),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(30),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                child: Container(
+                  height: 62,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withAlpha(238),
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(
+                      color: Colors.white.withAlpha(220),
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.textPrimary.withAlpha(16),
+                        blurRadius: 22,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _speedButton(context),
+                      _controlButton(
+                        tooltip: 'Back 5 seconds',
+                        onPressed: _playerReady
+                            ? () => _seekRelative(-5)
+                            : null,
+                        icon: Icons.replay_5_rounded,
+                      ),
+                      _controlButton(
+                        tooltip: _isPlaying ? 'Pause' : 'Play',
+                        onPressed: _playerReady ? _togglePlayback : null,
+                        icon: _isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        prominent: true,
+                      ),
+                      _controlButton(
+                        tooltip: 'Forward 5 seconds',
+                        onPressed: _playerReady ? () => _seekRelative(5) : null,
+                        icon: Icons.forward_5_rounded,
+                      ),
+                      _controlButton(
+                        tooltip: 'Fullscreen',
+                        onPressed: _toggleFullscreen,
+                        icon: Icons.fullscreen_rounded,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _speedButton(BuildContext context) => PopupMenuButton<String>(
+    tooltip: 'Playback speed',
+    onSelected: (value) {
+      final rate = double.tryParse(value);
+      if (rate != null) _setPlaybackRate(rate);
+    },
+    itemBuilder: (context) => [
+      const PopupMenuItem<String>(
+        enabled: false,
+        child: Text('Playback speed'),
+      ),
+      for (final rate in _availablePlaybackRates.where(
+        (rate) => rate >= 0.25 && rate <= 2,
+      ))
+        PopupMenuItem<String>(value: '$rate', child: Text('${rate}x')),
+    ],
+    child: Container(
+      width: 46,
+      height: 38,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: AppColors.accentSoft,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Text(
+        '${_playbackRate}x',
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          fontWeight: FontWeight.w700,
+          color: AppColors.textPrimary,
+        ),
+      ),
+    ),
+  );
+
+  Widget _controlButton({
+    required String tooltip,
+    required VoidCallback? onPressed,
+    required IconData icon,
+    bool prominent = false,
+  }) => IconButton(
+    constraints: BoxConstraints.tightFor(
+      width: prominent ? 48 : 34,
+      height: prominent ? 48 : 36,
+    ),
+    padding: EdgeInsets.zero,
+    visualDensity: VisualDensity.compact,
+    tooltip: tooltip,
+    onPressed: onPressed,
+    icon: Icon(icon, size: prominent ? 32 : 21),
+    style: prominent
+        ? IconButton.styleFrom(
+            backgroundColor: AppColors.accent,
+            foregroundColor: AppColors.textPrimary,
+          )
+        : null,
+  );
+
   Widget _queueTile(BuildContext context, int index) {
     final video = _queue[index];
-    final selected = index == _index;
-    return Card(
-      color: selected ? AppColors.accentSoft : AppColors.surface,
-      margin: const EdgeInsets.only(bottom: 6),
-      child: ListTile(
-        dense: true,
-        leading: SizedBox(
-          width: 64,
-          child: AspectRatio(
-            aspectRatio: 16 / 9,
-            child: PlaylistThumbnail(label: video.thumbnailUrl),
-          ),
-        ),
-        title: Text(video.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: Text(
-          'Video ${video.position} · ${formatDuration(video.duration)}',
-        ),
-        trailing: video.isCompleted
-            ? const Icon(Icons.check_circle_rounded, color: AppColors.accent)
-            : selected
-            ? const Icon(Icons.equalizer_rounded, color: AppColors.accent)
-            : null,
-        onTap: () => _selectVideo(index),
-      ),
+    return YouTubePlaylistVideoRow(
+      video: video,
+      effectiveCompleted:
+          _completionOverrides[video.videoId] ?? video.isCompleted,
+      selected: index == _index,
+      showDivider: index < _queue.length - 1,
+      heroEnabled: false,
+      onToggle: () => _toggleQueueCompletion(video),
+      onOpen: () => _selectVideo(index, autoplay: true),
     );
   }
 }
