@@ -13,6 +13,7 @@ import '../features/youtube_playlist/models/youtube_video.dart'
     show YouTubeVideo;
 import '../features/youtube_playlist/providers.dart';
 import '../features/youtube_playlist/screens/add_youtube_playlist_sheet.dart';
+import '../features/youtube_playlist/widgets/youtube_playlist_widgets.dart';
 import '../routing/app_router.dart';
 import '../services/persistent_image_cache.dart';
 import '../theme/app_theme.dart';
@@ -29,8 +30,7 @@ class YoutubePlaylistCard extends ConsumerStatefulWidget {
       _YoutubePlaylistCardState();
 }
 
-class _YoutubePlaylistCardState
-    extends ConsumerState<YoutubePlaylistCard> {
+class _YoutubePlaylistCardState extends ConsumerState<YoutubePlaylistCard> {
   final _pageController = PageController();
 
   int _currentPage = 0;
@@ -47,9 +47,7 @@ class _YoutubePlaylistCardState
       isScrollControlled: true,
       backgroundColor: AppColors.background,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(24),
-        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => const AddYouTubePlaylistSheet(),
     );
@@ -59,9 +57,7 @@ class _YoutubePlaylistCardState
   // Build complete playlist model
   // ─────────────────────────────────────────────────────────────────────────
 
-  Future<model.YouTubePlaylist> _buildModel(
-    YoutubePlaylist row,
-  ) async {
+  Future<model.YouTubePlaylist> _buildModel(YoutubePlaylist row) async {
     final dao = ref.read(youtubePlaylistDaoProvider);
 
     final videos = await dao.getVideos(row.id);
@@ -95,39 +91,27 @@ class _YoutubePlaylistCardState
 
   @override
   Widget build(BuildContext context) {
-    final playlistsAsync =
-        ref.watch(youtubePlaylistsProvider);
+    final playlistsAsync = ref.watch(youtubePlaylistsProvider);
 
     return playlistsAsync.when(
       // ───────────────────────────────────────────────────────────────────────
       // Loading
       // ───────────────────────────────────────────────────────────────────────
 
-      loading: () => const _CardShell(
-        child: _LoadingState(),
-      ),
+      loading: () => const _CardShell(child: _LoadingState()),
 
       // ───────────────────────────────────────────────────────────────────────
       // Error
       // ───────────────────────────────────────────────────────────────────────
-
-      error: (err, stack) => _CardShell(
-        child: _EmptyState(
-          onAddTap: _showAddPlaylist,
-        ),
-      ),
+      error: (err, stack) =>
+          _CardShell(child: _EmptyState(onAddTap: _showAddPlaylist)),
 
       // ───────────────────────────────────────────────────────────────────────
       // Data
       // ───────────────────────────────────────────────────────────────────────
-
       data: (rows) {
         if (rows.isEmpty) {
-          return _CardShell(
-            child: _EmptyState(
-              onAddTap: _showAddPlaylist,
-            ),
-          );
+          return _CardShell(child: _EmptyState(onAddTap: _showAddPlaylist));
         }
 
         // Keep current page valid if a playlist was deleted.
@@ -137,11 +121,9 @@ class _YoutubePlaylistCardState
 
         return _CardShell(
           child: Column(
-            crossAxisAlignment:
-                CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-
               // ─────────────────────────────────────────────────────────────
               // IMPORTANT:
               // Keep the playlist content inside a compact but safe viewport.
@@ -175,8 +157,7 @@ class _YoutubePlaylistCardState
                       onAddTap: _showAddPlaylist,
 
                       onTap: () async {
-                        final full =
-                            await _buildModel(row);
+                        final full = await _buildModel(row);
 
                         if (context.mounted) {
                           context.push(
@@ -193,13 +174,9 @@ class _YoutubePlaylistCardState
               // ─────────────────────────────────────────────────────────────
               // Pagination dots
               // ─────────────────────────────────────────────────────────────
-
               if (rows.length > 1) ...[
                 const SizedBox(height: 7),
-                _DotIndicator(
-                  count: rows.length,
-                  current: _currentPage,
-                ),
+                _DotIndicator(count: rows.length, current: _currentPage),
               ],
             ],
           ),
@@ -214,9 +191,7 @@ class _YoutubePlaylistCardState
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _CardShell extends StatelessWidget {
-  const _CardShell({
-    required this.child,
-  });
+  const _CardShell({required this.child});
 
   final Widget child;
 
@@ -227,9 +202,7 @@ class _CardShell extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFFFCF5EC),
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: const Color(0xFFEADFCE),
-        ),
+        border: Border.all(color: const Color(0xFFEADFCE)),
         boxShadow: const [
           BoxShadow(
             color: Color(0x0F1C1C1E),
@@ -249,9 +222,7 @@ class _CardShell extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _CardHeader extends StatelessWidget {
-  const _CardHeader({
-    required this.onAddTap,
-  });
+  const _CardHeader({required this.onAddTap});
 
   final VoidCallback onAddTap;
 
@@ -259,14 +230,12 @@ class _CardHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-
         Container(
           width: 28,
           height: 20,
           decoration: BoxDecoration(
             color: const Color(0xFFFF0000),
-            borderRadius:
-                BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(5),
           ),
           child: const Icon(
             Icons.play_arrow_rounded,
@@ -291,7 +260,6 @@ class _CardHeader extends StatelessWidget {
             ),
           ),
         ),
-
       ],
     );
   }
@@ -302,23 +270,17 @@ class _CardHeader extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({
-    required this.onAddTap,
-  });
+  const _EmptyState({required this.onAddTap});
 
   final VoidCallback onAddTap;
 
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment:
-          CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-
-        _CardHeader(
-          onAddTap: onAddTap,
-        ),
+        _CardHeader(onAddTap: onAddTap),
 
         const SizedBox(height: 8),
 
@@ -326,19 +288,11 @@ class _EmptyState extends StatelessWidget {
           onTap: onAddTap,
           child: Container(
             width: double.infinity,
-            padding:
-                const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 10,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color:
-                  AppColors.surface.withAlpha(180),
-              borderRadius:
-                  BorderRadius.circular(14),
-              border: Border.all(
-                color: AppColors.divider,
-              ),
+              color: AppColors.surface.withAlpha(180),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.divider),
             ),
             child: Row(
               children: [
@@ -349,7 +303,11 @@ class _EmptyState extends StatelessWidget {
                     color: AppColors.textPrimary,
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.add_rounded, color: AppColors.surface, size: 18),
+                  child: const Icon(
+                    Icons.add_rounded,
+                    color: AppColors.surface,
+                    size: 18,
+                  ),
                 ),
                 const SizedBox(width: 10),
                 const Expanded(
@@ -427,22 +385,17 @@ class _PlaylistPageItem extends ConsumerStatefulWidget {
 
   final YoutubePlaylist row;
 
-  final Future<model.YouTubePlaylist> Function(
-    YoutubePlaylist,
-  ) buildModel;
+  final Future<model.YouTubePlaylist> Function(YoutubePlaylist) buildModel;
 
   final VoidCallback onAddTap;
 
   final VoidCallback onTap;
 
   @override
-  ConsumerState<_PlaylistPageItem> createState() =>
-      _PlaylistPageItemState();
+  ConsumerState<_PlaylistPageItem> createState() => _PlaylistPageItemState();
 }
 
-class _PlaylistPageItemState
-    extends ConsumerState<_PlaylistPageItem> {
-
+class _PlaylistPageItemState extends ConsumerState<_PlaylistPageItem> {
   List<YoutubeVideo>? _videos;
   StreamSubscription<List<YoutubeVideo>>? _videoSubscription;
 
@@ -465,14 +418,11 @@ class _PlaylistPageItemState
   }
 
   @override
-  void didUpdateWidget(
-    _PlaylistPageItem oldWidget,
-  ) {
+  void didUpdateWidget(_PlaylistPageItem oldWidget) {
     super.didUpdateWidget(oldWidget);
 
     if (oldWidget.row.id != widget.row.id ||
-        oldWidget.row.updatedAt !=
-            widget.row.updatedAt) {
+        oldWidget.row.updatedAt != widget.row.updatedAt) {
       _loadVideos();
       _videoSubscription?.cancel();
       _videoSubscription = ref
@@ -489,8 +439,7 @@ class _PlaylistPageItemState
   // ─────────────────────────────────────────────────────────────────────────
 
   Future<void> _loadVideos() async {
-    final full =
-        await widget.buildModel(widget.row);
+    final full = await widget.buildModel(widget.row);
 
     if (!mounted) return;
 
@@ -504,12 +453,12 @@ class _PlaylistPageItemState
               title: v.title,
               thumbnailUrl: v.thumbnailUrl,
               position: v.position,
-              durationSeconds:
-                  v.durationSeconds,
+              durationSeconds: v.durationSeconds,
               durationIso: v.durationISO,
               completed: v.isCompleted,
-              watchedAt: null,
-              lastPositionSeconds: 0,
+              watchedAt: v.watchedAt,
+              lastPositionSeconds: v.lastPositionSeconds,
+              watchedIntervals: v.watchedIntervalsJson,
               createdAt: DateTime.now(),
               updatedAt: DateTime.now(),
             ),
@@ -522,9 +471,7 @@ class _PlaylistPageItemState
   // Format duration
   // ─────────────────────────────────────────────────────────────────────────
 
-  static String _fmtDuration(
-    Duration d,
-  ) {
+  static String _fmtDuration(Duration d) {
     if (d.inSeconds == 0) {
       return '';
     }
@@ -551,38 +498,19 @@ class _PlaylistPageItemState
 
     final totalVideos = row.totalVideos;
 
-    final watched =
-        videos?.where(
-              (v) => v.completed,
-            ).length ??
-            0;
+    final watched = videos?.where((v) => v.completed).length ?? 0;
 
-    final progress =
-        totalVideos > 0
-            ? watched / totalVideos
-            : 0.0;
+    final progress = totalVideos > 0 ? watched / totalVideos : 0.0;
 
-    final pct =
-        (progress * 100).round();
+    final pct = (progress * 100).round();
 
     final remainingSecs = videos != null
         ? videos
-            .where(
-              (v) => !v.completed,
-            )
-            .fold(
-              0,
-              (sum, v) =>
-                  sum + v.durationSeconds,
-            )
+              .where((v) => !v.completed)
+              .fold(0, (sum, v) => sum + v.durationSeconds)
         : row.totalDurationSeconds;
 
-    final remainingStr =
-        _fmtDuration(
-      Duration(
-        seconds: remainingSecs,
-      ),
-    );
+    final remainingStr = _fmtDuration(Duration(seconds: remainingSecs));
 
     // ─────────────────────────────────────────────────────────────────────────
     // WHOLE PAGE
@@ -592,14 +520,12 @@ class _PlaylistPageItemState
       onTap: widget.onTap,
 
       child: ClipRRect(
-        borderRadius:
-            BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(14),
 
         child: Stack(
           fit: StackFit.expand,
 
           children: [
-
             // ═════════════════════════════════════════════════════════════════
             // 1. THUMBNAIL — FULL CARD BACKGROUND
             //
@@ -612,7 +538,7 @@ class _PlaylistPageItemState
               Positioned.fill(
                 child: DimiCachedImage(
                   url: row.thumbnailUrl,
-                  fallback: const SizedBox.shrink(),
+                  fallback: const PlaylistThumbnailSkeleton(),
 
                   // Cover the complete page.
                   //
@@ -634,26 +560,15 @@ class _PlaylistPageItemState
             //
             // This is what removes the visible rectangular image boundary.
             // ═════════════════════════════════════════════════════════════════
-
             const Positioned.fill(
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      begin:
-                          Alignment.centerLeft,
-                      end:
-                          Alignment.centerRight,
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
 
-                      stops: [
-                        0.00,
-                        0.30,
-                        0.44,
-                        0.57,
-                        0.70,
-                        0.84,
-                        1.00,
-                      ],
+                      stops: [0.00, 0.30, 0.44, 0.57, 0.70, 0.84, 1.00],
 
                       colors: [
                         Color(0xFFFCF5EC),
@@ -673,20 +588,15 @@ class _PlaylistPageItemState
             // ═════════════════════════════════════════════════════════════════
             // 3. PLAYLIST CONTENT
             // ═════════════════════════════════════════════════════════════════
-
             Padding(
-              padding:
-                  const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(14),
 
               child: Column(
-                crossAxisAlignment:
-                    CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.start,
 
-                mainAxisSize:
-                    MainAxisSize.min,
+                mainAxisSize: MainAxisSize.min,
 
                 children: [
-
                   // ───────────────────────────────────────────────────────────
                   // YouTube logo + playlist title
                   // ───────────────────────────────────────────────────────────
@@ -774,13 +684,8 @@ class _PlaylistPageItemState
                   // ───────────────────────────────────────────────────────────
                   // Channel
                   // ───────────────────────────────────────────────────────────
-
                   Padding(
-                    padding:
-                        const EdgeInsets
-                            .only(
-                      right: 48,
-                    ),
+                    padding: const EdgeInsets.only(right: 48),
 
                     child: Row(
                       children: [
@@ -819,7 +724,6 @@ class _PlaylistPageItemState
                   // ───────────────────────────────────────────────────────────
                   // Progress bar + percentage
                   // ───────────────────────────────────────────────────────────
-
                   LayoutBuilder(
                     builder: (context, constraints) {
                       return Row(
@@ -827,29 +731,20 @@ class _PlaylistPageItemState
                           SizedBox(
                             width: constraints.maxWidth * 0.48,
                             child: ClipRRect(
-                          borderRadius:
-                              BorderRadius
-                                  .circular(6),
+                              borderRadius: BorderRadius.circular(6),
 
-                          child:
-                              LinearProgressIndicator(
-                            value:
-                                progress,
+                              child: LinearProgressIndicator(
+                                value: progress,
 
-                            minHeight: 8,
+                                minHeight: 8,
 
-                            backgroundColor:
-                                AppColors
-                                    .accentSoft,
+                                backgroundColor: AppColors.accentSoft,
 
-                            valueColor:
-                                const AlwaysStoppedAnimation<
-                                    Color>(
-                              AppColors
-                                  .accent,
+                                valueColor: const AlwaysStoppedAnimation<Color>(
+                                  AppColors.accent,
+                                ),
+                              ),
                             ),
-                            ),
-                          ),
                           ),
 
                           const SizedBox(width: 8),
@@ -857,14 +752,12 @@ class _PlaylistPageItemState
                           Text(
                             '$pct%',
 
-                        style:
-                            const TextStyle(
-                          fontFamily:
-                              'Inter',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
-                        ),
+                            style: const TextStyle(
+                              fontFamily: 'Inter',
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
                           ),
                         ],
                       );
@@ -876,7 +769,6 @@ class _PlaylistPageItemState
                   // ───────────────────────────────────────────────────────────
                   // Watched
                   // ───────────────────────────────────────────────────────────
-
                   Text(
                     remainingStr.isNotEmpty
                         ? '• $remainingStr Remaining'
@@ -895,7 +787,6 @@ class _PlaylistPageItemState
                   // ───────────────────────────────────────────────────────────
                   // Remaining
                   // ───────────────────────────────────────────────────────────
-
                   Text(
                     '• $watched/$totalVideos Videos Watched',
                     maxLines: 1,
@@ -916,33 +807,26 @@ class _PlaylistPageItemState
             // It is positioned independently so it never changes the
             // title's layout.
             // ═════════════════════════════════════════════════════════════════
-
             Positioned(
               top: 8,
               right: 8,
 
               child: GestureDetector(
-                onTap:
-                    widget.onAddTap,
+                onTap: widget.onAddTap,
 
                 child: Container(
                   width: 34,
                   height: 34,
 
-                  decoration:
-                      BoxDecoration(
-                    color:
-                        AppColors.textPrimary,
+                  decoration: BoxDecoration(
+                    color: AppColors.textPrimary,
 
-                    shape:
-                        BoxShape.circle,
-
+                    shape: BoxShape.circle,
                   ),
 
                   child: const Icon(
                     Icons.add_rounded,
-                    color:
-                        Colors.white,
+                    color: Colors.white,
                     size: 22,
                   ),
                 ),
@@ -960,10 +844,7 @@ class _PlaylistPageItemState
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _DotIndicator extends StatelessWidget {
-  const _DotIndicator({
-    required this.count,
-    required this.current,
-  });
+  const _DotIndicator({required this.count, required this.current});
 
   final int count;
   final int current;
@@ -971,49 +852,29 @@ class _DotIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
-      mainAxisAlignment:
-          MainAxisAlignment.center,
+      mainAxisAlignment: MainAxisAlignment.center,
 
-      children: List.generate(
-        count,
-        (i) {
-          final active =
-              i == current;
+      children: List.generate(count, (i) {
+        final active = i == current;
 
-          return AnimatedContainer(
-            duration:
-                const Duration(
-              milliseconds: 200,
-            ),
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
 
-            curve:
-                Curves.easeInOut,
+          curve: Curves.easeInOut,
 
-            margin:
-                const EdgeInsets
-                    .symmetric(
-              horizontal: 3,
-            ),
+          margin: const EdgeInsets.symmetric(horizontal: 3),
 
-            width:
-                active ? 18 : 6,
+          width: active ? 18 : 6,
 
-            height: 6,
+          height: 6,
 
-            decoration:
-                BoxDecoration(
-              color: active
-                  ? AppColors.accent
-                  : AppColors
-                      .accentSoft,
+          decoration: BoxDecoration(
+            color: active ? AppColors.accent : AppColors.accentSoft,
 
-              borderRadius:
-                  BorderRadius
-                      .circular(3),
-            ),
-          );
-        },
-      ),
+            borderRadius: BorderRadius.circular(3),
+          ),
+        );
+      }),
     );
   }
 }

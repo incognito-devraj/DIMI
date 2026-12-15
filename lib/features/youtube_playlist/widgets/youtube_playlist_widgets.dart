@@ -14,11 +14,12 @@ class PlaylistThumbnail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (label.startsWith('http')) {
+    final imageUrl = _normalizedThumbnailUrl(label);
+    if (imageUrl.startsWith('http')) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(large ? 16 : 10),
         child: DimiCachedImage(
-          url: label,
+          url: imageUrl,
           fallback: _fallback(context),
           fit: BoxFit.cover,
         ),
@@ -27,50 +28,29 @@ class PlaylistThumbnail extends StatelessWidget {
     return _fallback(context);
   }
 
+  String _normalizedThumbnailUrl(String value) =>
+      value.replaceFirst('/hqdefault.jpg', '/mqdefault.jpg');
+
   Widget _fallback(BuildContext context) {
+    return PlaylistThumbnailSkeleton(large: large);
+  }
+}
+
+class PlaylistThumbnailSkeleton extends StatelessWidget {
+  const PlaylistThumbnailSkeleton({super.key, this.large = false});
+
+  final bool large;
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(large ? 16 : 10),
-        color: const Color(0xFF1E3F6A),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(large ? 16 : 10),
-        child: Stack(
-          children: [
-            Positioned(
-              left: large ? 24 : 8,
-              top: large ? 18 : 8,
-              child: Icon(
-                Icons.flutter_dash,
-                size: large ? 74 : 28,
-                color: const Color(0xFF62C6F5),
-              ),
-            ),
-            Positioned(
-              right: large ? 18 : 6,
-              bottom: large ? 16 : 5,
-              child: Container(
-                padding: EdgeInsets.symmetric(
-                  horizontal: large ? 12 : 5,
-                  vertical: large ? 6 : 2,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  label,
-                  maxLines: large ? 2 : 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: large ? 15 : 7,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            ),
-          ],
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFEAE7DF), Color(0xFFF4F1EA), Color(0xFFEAE7DF)],
+          stops: [0, 0.5, 1],
         ),
       ),
     );
@@ -180,7 +160,7 @@ class VideoListTile extends StatelessWidget {
             ),
             SizedBox(
               width: 76,
-              height: 48,
+              height: 43,
               child: Stack(
                 children: [
                   Positioned.fill(
@@ -275,8 +255,8 @@ class CompactNowPlaying extends StatelessWidget {
         child: Row(
           children: [
             SizedBox(
-              width: 46,
-              height: 34,
+              width: 54,
+              height: 30,
               child: PlaylistThumbnail(label: video.thumbnailLabel),
             ),
             const SizedBox(width: 9),
