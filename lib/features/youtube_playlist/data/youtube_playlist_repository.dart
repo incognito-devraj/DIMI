@@ -6,6 +6,39 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../config/supabase_config.dart';
 import '../models/youtube_playlist.dart';
 
+class YouTubePlaylistSearchResult {
+  const YouTubePlaylistSearchResult({
+    required this.playlistId,
+    required this.title,
+    required this.channelTitle,
+    required this.thumbnailUrl,
+    this.videoCount,
+  });
+
+  final String playlistId;
+  final String title;
+  final String channelTitle;
+  final String thumbnailUrl;
+  final int? videoCount;
+
+  factory YouTubePlaylistSearchResult.fromJson(Map<String, dynamic> json) =>
+      YouTubePlaylistSearchResult(
+        playlistId: json['playlistId']?.toString() ?? '',
+        title: json['title']?.toString() ?? '',
+        channelTitle: json['channelTitle']?.toString() ?? '',
+        thumbnailUrl: json['thumbnail']?.toString() ?? '',
+        videoCount: json['videoCount'] is num
+            ? (json['videoCount'] as num).toInt()
+            : int.tryParse('${json['videoCount']}'),
+      );
+}
+
+class YouTubePlaylistSearchPage {
+  const YouTubePlaylistSearchPage({required this.items, this.nextPageToken});
+  final List<YouTubePlaylistSearchResult> items;
+  final String? nextPageToken;
+}
+
 class YouTubePlaylistException implements Exception {
   const YouTubePlaylistException(this.message);
   final String message;
@@ -17,6 +50,57 @@ const _requestTimeout = Duration(seconds: 25);
 const _maxAttempts = 2;
 
 class YouTubePlaylistRepository {
+  Future<YouTubePlaylistSearchPage> searchPlaylists(
+    String query, {
+    String? pageToken,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const YouTubePlaylistSearchPage(items: []);
+    final client = SupabaseBootstrap.client;
+    if (client == null) throw const YouTubePlaylistException('no_supabase');
+    try {
+      final response = await client.functions
+          .invoke(
+            'youtube-playlist',
+            body: {
+              'action': 'search',
+              'query': trimmed,
+              'pageToken': ?pageToken,
+            },
+          )
+          .timeout(_requestTimeout);
+      if (response.status != 200 || response.data is! Map) {
+        throw YouTubePlaylistException(_classifyStatus(response.status));
+      }
+      final data = Map<String, dynamic>.from(response.data as Map);
+      final rawItems = data['items'];
+      if (rawItems is! List) {
+        throw const YouTubePlaylistException('invalid_response');
+      }
+      final items = rawItems
+          .whereType<Map>()
+          .map(
+            (item) => YouTubePlaylistSearchResult.fromJson(
+              Map<String, dynamic>.from(item),
+            ),
+          )
+          .where((item) => item.playlistId.isNotEmpty && item.title.isNotEmpty)
+          .toList();
+      return YouTubePlaylistSearchPage(
+        items: items,
+        nextPageToken: data['nextPageToken']?.toString(),
+      );
+    } on YouTubePlaylistException {
+      rethrow;
+    } on FunctionException catch (error) {
+      throw YouTubePlaylistException(_classifyStatus(error.status));
+    } on TimeoutException {
+      throw const YouTubePlaylistException('timeout');
+    } catch (_) {
+      throw const YouTubePlaylistException('network');
+    }
+  }
+
   // Extracts a playlist ID from a full URL or accepts a bare playlist ID.
   static String? _extractId(String input) {
     final trimmed = input.trim();

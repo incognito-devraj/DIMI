@@ -3,6 +3,9 @@ project_id = "miukfilerxujorkyceed"
 [functions.circle-push-notification]
 verify_jwt = false
 
+[functions.youtube-playlist]
+verify_jwt = true
+
 [api]
 enabled = true
 schemas = ["public", "graphql_public"]
