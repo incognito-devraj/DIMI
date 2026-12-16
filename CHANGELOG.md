@@ -1,3 +1,19 @@
+DIMI 2.2.1 - Better video playback and sync recovery
+
+WHAT'S NEW
+YouTube playlists now support an embedded player with queue controls, more reliable watch progress, and an improved playlist import and search flow.
+
+Circle pull-to-refresh retries pending cloud uploads before reloading shared activity. The sync queue recovers interrupted uploads and reports unresolved failures in Sync status. This release includes the Supabase trigger fix needed for Circle task updates.
+
+Google sign-in, Firebase push notifications, and locally saved data are retained.
+
+UPDATING DIMI
+Open Settings > Check for Updates and install DIMI 2.2.1. Android will ask you to confirm installation. After updating, pull down on Circle to retry pending uploads; check Settings > Data & Sync > Sync status if an upload remains pending.
+
+Thanks for using DIMI!
+
+---
+
 DIMI 2.2.0 - Shared progress, reliable sync, and a clearer Planner
 
 WHAT'S NEW
