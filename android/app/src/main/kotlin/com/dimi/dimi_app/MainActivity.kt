@@ -17,7 +17,9 @@ class MainActivity : FlutterActivity() {
     private val alarmChannel  = "com.dimi.dimi_app/alarm_scheduler"
     private val updateInstallerChannel = "com.dimi.dimi_app/update_installer"
     private val fallbackNotificationChannel = "com.dimi.dimi_app/fallback_notification"
+    private val notificationActionChannel = "com.dimi.dimi_app/notification_action"
     private var fallbackTapChannel: MethodChannel? = null
+    private var notificationActionMethodChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Ensure notification channels exist before anything else
@@ -50,6 +52,12 @@ class MainActivity : FlutterActivity() {
         if (intent.action == FALLBACK_NOTIFICATION_TAP_ACTION) {
             fallbackTapChannel?.invokeMethod("fallbackTap", fallbackTapArguments(intent))
         }
+        if (intent.getStringExtra("actionId") in setOf(ACTION_MARK_DONE, ACTION_OPEN)) {
+            notificationActionMethodChannel?.invokeMethod(
+                "notificationAction",
+                notificationActionArguments(intent),
+            )
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -69,6 +77,46 @@ class MainActivity : FlutterActivity() {
                     intent.action = null
                     intent.removeExtra("payload")
                     intent.removeExtra("notificationId")
+                } else {
+                    result.success(null)
+                }
+            }
+        }
+
+        notificationActionMethodChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            notificationActionChannel,
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "hasPendingAction") {
+                    result.success(
+                        intent.getStringExtra("actionId") in
+                            setOf(ACTION_MARK_DONE, ACTION_OPEN),
+                    )
+                    return@setMethodCallHandler
+                }
+                if (call.method == "peekPendingAction") {
+                    result.success(
+                        if (intent.getStringExtra("actionId") in
+                            setOf(ACTION_MARK_DONE, ACTION_OPEN)) {
+                            notificationActionArguments(intent)
+                        } else {
+                            null
+                        },
+                    )
+                    return@setMethodCallHandler
+                }
+                if (call.method != "takePendingAction") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (intent.getStringExtra("actionId") in
+                    setOf(ACTION_MARK_DONE, ACTION_OPEN)) {
+                    result.success(notificationActionArguments(intent))
+                    intent.removeExtra("actionId")
+                    intent.removeExtra("payload")
+                    intent.removeExtra("notificationId")
+                    intent.action = null
                 } else {
                     result.success(null)
                 }
@@ -247,6 +295,7 @@ class MainActivity : FlutterActivity() {
         if (source == null) return false
         val action = source.action ?: return false
         if (action != NOTIFICATION_SELECT_ACTION) return false
+        if (source.getStringExtra("actionId") in setOf(ACTION_MARK_DONE, ACTION_OPEN)) return false
         val payload = source.getStringExtra("payload") ?: return false
         val fullScreenTypes = listOf("planner", "reminder", "playlist", "watch")
         return fullScreenTypes.any { type ->
@@ -260,8 +309,16 @@ class MainActivity : FlutterActivity() {
         "notificationId" to source.getIntExtra("notificationId", 0),
     )
 
+    private fun notificationActionArguments(source: Intent) = mapOf(
+        "payload" to source.getStringExtra("payload"),
+        "notificationId" to source.getIntExtra("notificationId", 0),
+        "actionId" to source.getStringExtra("actionId"),
+    )
+
     private companion object {
         const val NOTIFICATION_SELECT_ACTION = "SELECT_NOTIFICATION"
         const val FALLBACK_NOTIFICATION_TAP_ACTION = "DIMI_FALLBACK_NOTIFICATION_TAP"
+        const val ACTION_MARK_DONE = "dimi_mark_done"
+        const val ACTION_OPEN = "dimi_open"
     }
 }

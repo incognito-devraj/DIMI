@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,6 +30,12 @@ import 'features/circle/data/circle_repository.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final startupNotificationAction =
+      await NotificationService.peekPendingNotificationAction();
+  final startupNotificationLocation = _notificationActionLocation(
+    startupNotificationAction,
+  );
+  NotificationService.skipStartupSplash = startupNotificationLocation != null;
 
   // Lock the app to portrait-up — DIMI is a vertical-only experience.
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -69,9 +76,27 @@ Future<void> main() async {
   // queried through a newly-created offline account after a restart.
   await db.localAccountDao.ensureOfflineAccount();
   final restoredUser = SupabaseBootstrap.client?.auth.currentUser;
-  if (restoredUser != null) {
-    await AuthService.instance.syncLocalProfile(db, user: restoredUser);
+  if (restoredUser != null && !NotificationService.skipStartupSplash) {
     SyncUiStatus.instance.begin();
+    // Profile refresh can involve remote I/O. Do it after the first dashboard
+    // frame so the Android launch screen is not held up by the network.
+    unawaited(
+      AuthService.instance.syncLocalProfile(db, user: restoredUser).catchError((
+        Object error,
+        StackTrace stackTrace,
+      ) {
+        debugPrint('[DIMI] profile refresh failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }),
+    );
+  } else if (restoredUser != null) {
+    SyncUiStatus.instance.begin();
+  }
+
+  // Make the destination the first Flutter route for notification actions.
+  // This avoids drawing the splash/loading screen before the item screen.
+  if (startupNotificationLocation != null) {
+    appRouter.go(startupNotificationLocation);
   }
 
   // Run the app immediately — no awaits before runApp so Flutter draws its
@@ -106,6 +131,44 @@ Future<void> main() async {
       }),
     );
   });
+}
+
+String? _notificationActionLocation(Map<String, dynamic>? action) {
+  if (action == null ||
+      !{'dimi_mark_done', 'dimi_open'}.contains(action['actionId'])) {
+    return null;
+  }
+  try {
+    final data =
+        jsonDecode(action['payload'] as String) as Map<String, dynamic>;
+    final type = data['type'];
+    final taskId = data['task_id'];
+    final timeMillis = data['time_millis'];
+    if (type == 'planner') {
+      final query = <String, String>{};
+      if (timeMillis is int) query['focusDateMs'] = '$timeMillis';
+      if (taskId is int) query['highlightTaskId'] = '$taskId';
+      return Uri(path: AppRoutes.planner, queryParameters: query).toString();
+    }
+    if (type == 'playlist' || type == 'watch') {
+      final playlistId = data['playlist_id'];
+      if (playlistId is int) {
+        return Uri(
+          path: AppRoutes.playlistDetails,
+          queryParameters: {'playlistId': '$playlistId', 'filter': 'unwatched'},
+        ).toString();
+      }
+    }
+    final reminderId = data['reminder_id'];
+    return Uri(
+      path: AppRoutes.reminders,
+      queryParameters: reminderId is int
+          ? {'highlightId': '$reminderId'}
+          : null,
+    ).toString();
+  } catch (_) {
+    return null;
+  }
 }
 
 Future<void> _finishStartup(
@@ -426,29 +489,13 @@ class _DimiAppState extends ConsumerState<DimiApp> with WidgetsBindingObserver {
   /// Called for both notification body-taps and Mark Done on planner events.
   Future<void> _openPlanner(Map<String, dynamic> data) async {
     if (!mounted) return;
-    int? focusMs;
-    int? highlightTaskId;
-    // Resolve the event date from the linked task row (most accurate).
     final taskId = data['task_id'] as int?;
-    if (taskId != null) {
-      final db = ref.read(databaseProvider);
-      final task = await db.taskDao.getById(taskId);
-      final dueDate = task?.dueDate;
-      if (dueDate != null) {
-        focusMs = dueDate.millisecondsSinceEpoch;
-        highlightTaskId = taskId;
-      }
-    }
-    // Fall back to the scheduled notification time baked into the payload.
-    if (focusMs == null) {
-      final timeMillis = data['time_millis'];
-      focusMs = timeMillis is int
-          ? timeMillis
-          : DateTime.now().millisecondsSinceEpoch;
-    }
-    if (!mounted) return;
-    final query = highlightTaskId != null
-        ? 'focusDateMs=$focusMs&highlightTaskId=$highlightTaskId'
+    final timeMillis = data['time_millis'];
+    final focusMs = timeMillis is int
+        ? timeMillis
+        : DateTime.now().millisecondsSinceEpoch;
+    final query = taskId != null
+        ? 'focusDateMs=$focusMs&highlightTaskId=$taskId'
         : 'focusDateMs=$focusMs';
     appRouter.go('${AppRoutes.planner}?$query');
   }

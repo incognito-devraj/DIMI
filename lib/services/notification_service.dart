@@ -102,6 +102,24 @@ abstract final class _Key {
 class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
+  static bool skipStartupSplash = false;
+
+  static const MethodChannel _notificationActionChannel = MethodChannel(
+    'com.dimi.dimi_app/notification_action',
+  );
+
+  static Future<Map<String, dynamic>?> peekPendingNotificationAction() async {
+    try {
+      final action = await _notificationActionChannel
+          .invokeMethod<Map<dynamic, dynamic>>('peekPendingAction');
+      if (action == null || action['payload'] is! String) return null;
+      return Map<String, dynamic>.from(action);
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -176,6 +194,23 @@ class NotificationService {
       throw MissingPluginException('Unknown fallback notification method');
     });
 
+    _notificationActionChannel.setMethodCallHandler((call) async {
+      if (call.method != 'notificationAction') {
+        throw MissingPluginException('Unknown notification action method');
+      }
+      final args = call.arguments;
+      if (args is Map &&
+          args['payload'] is String &&
+          args['notificationId'] is int) {
+        await _processPayload(
+          args['notificationId'] as int,
+          args['actionId'] as String?,
+          args['payload'] as String,
+        );
+      }
+      return true;
+    });
+
     // Use the new DIMI notification icon for the small status-bar icon.
     // The small icon MUST be a monochrome/white alpha-only drawable on
     // Android 5+ — notification.png should be prepared as such.
@@ -199,6 +234,23 @@ class NotificationService {
     }
 
     _ready = true;
+
+    // Mark Done actions on native alarm notifications open MainActivity. Take
+    // the cold-launch intent here; warm launches use the channel handler above.
+    try {
+      final pendingAction = await _notificationActionChannel
+          .invokeMethod<Map<dynamic, dynamic>>('takePendingAction');
+      final payload = pendingAction?['payload'];
+      final id = pendingAction?['notificationId'];
+      final action = pendingAction?['actionId'];
+      if (payload is String && id is int && action is String) {
+        await _processPayload(id, action, payload);
+      }
+    } on PlatformException {
+      // Native full-screen activity launches do not expose this channel.
+    } on MissingPluginException {
+      // Non-Android platforms do not register the notification action channel.
+    }
 
     try {
       final pending = await DimiAlarmService.fallbackNotificationChannel
@@ -910,7 +962,9 @@ class NotificationService {
         await _markDone(data);
         final playlistId = data[_Key.playlistId] as int?;
         if (playlistId == null) {
-          await _showActionConfirmationFromPayload(id, data, snoozed: false);
+          unawaited(
+            _showActionConfirmationFromPayload(id, data, snoozed: false),
+          );
         }
 
         // After committing the DB write, navigate to the relevant screen.
@@ -947,6 +1001,9 @@ class NotificationService {
       case _Action.openPlaylist:
       case _Action.open:
         await _plugin.cancel(id);
+        if (data['snoozed'] == true) {
+          await _navigateForBodyTap(type, data);
+        }
         break;
 
       case _Action.snooze:
@@ -967,10 +1024,11 @@ class NotificationService {
       // ── Body tap (null actionId) — navigate to the relevant screen ────────
       default:
         // Full-screen mode for reminder/planner types.
-        if ((type == DimiNotificationType.reminder.name ||
-            type == DimiNotificationType.planner.name ||
-            type == DimiNotificationType.playlist.name ||
-            type == DimiNotificationType.watch.name)) {
+        if (data['snoozed'] != true &&
+            (type == DimiNotificationType.reminder.name ||
+                type == DimiNotificationType.planner.name ||
+                type == DimiNotificationType.playlist.name ||
+                type == DimiNotificationType.watch.name)) {
           final openFullScreen = onOpenFullScreenReminder;
           if (openFullScreen != null) {
             await openFullScreen(data);
@@ -1077,11 +1135,6 @@ class NotificationService {
     try {
       final reminderId = data[_Key.reminderId] as int?;
       final taskId = data[_Key.taskId] as int?;
-      final type = data[_Key.type] as String?;
-      final plannerTask =
-          taskId != null && type == DimiNotificationType.planner.name
-          ? await _db!.taskDao.getById(taskId)
-          : null;
       // Planner notifications must resolve through task_id so snooze edits
       // the reminder belonging to the exact Planner event.
       final reminder = taskId != null
@@ -1127,22 +1180,6 @@ class NotificationService {
         );
         if (!reminderChanged) return false;
 
-        // Planner rows render their own due date/time, so updating only the
-        // linked reminder leaves the visible event at its old time.
-        if (plannerTask != null) {
-          final taskChanged = await _db!.taskDao.updateTask(
-            TasksCompanion(
-              id: Value(plannerTask.id),
-              dueDate: Value(DateTime(dueAt.year, dueAt.month, dueAt.day)),
-              dueTime: Value(
-                '${dueAt.hour.toString().padLeft(2, '0')}:${dueAt.minute.toString().padLeft(2, '0')}',
-              ),
-            ),
-          );
-          if (!taskChanged) {
-            throw StateError('Could not update the Planner event time.');
-          }
-        }
         return true;
       });
       if (!changed) return false;
@@ -1177,15 +1214,6 @@ class NotificationService {
                 isEnabled: Value(reminder.isEnabled),
               ),
             );
-            if (plannerTask != null) {
-              await _db!.taskDao.updateTask(
-                TasksCompanion(
-                  id: Value(plannerTask.id),
-                  dueDate: Value(plannerTask.dueDate),
-                  dueTime: Value(plannerTask.dueTime),
-                ),
-              );
-            }
           });
           onLocalActionCommitted?.call();
           await scheduleReminder(reminder);
@@ -1244,6 +1272,7 @@ class NotificationService {
       sound: sound,
       scheduledAt: dueAt,
       notificationId: notificationId,
+      snoozed: true,
       reminderId: reminder.id,
       taskId: reminder.taskId,
       playlistId: data[_Key.playlistId] as int?,
@@ -1526,10 +1555,9 @@ class NotificationService {
       AndroidNotificationAction(
         _Action.markDone,
         'Mark Done',
-        titleColor: Color(0xFF1B1B1B),
-        // Do NOT bring the app to foreground when tapping Mark Done from the
-        // shade — handle silently in the background isolate instead.
-        showsUserInterface: false,
+        titleColor: Color(0xFFFFFFFF),
+        // Mark Done commits the item and opens its focused app section.
+        showsUserInterface: true,
         cancelNotification: true,
       ),
       AndroidNotificationAction(
@@ -1627,6 +1655,7 @@ class NotificationService {
     int? videosWatched,
     int? videosTotal,
     String? thumbnailUrl,
+    bool snoozed = false,
   }) {
     final map = <String, dynamic>{
       _Key.type: type.name,
@@ -1649,6 +1678,7 @@ class NotificationService {
     if (thumbnailUrl != null && thumbnailUrl.isNotEmpty) {
       map['thumbnail_url'] = thumbnailUrl;
     }
+    if (snoozed) map['snoozed'] = true;
     return jsonEncode(map);
   }
 

@@ -120,13 +120,8 @@ final GoRouter appRouter = GoRouter(
     return hasSession ? null : AppRoutes.login;
   },
   routes: [
-    // Startup animation stays outside the main shell so the existing Home
-    // screen and bottom navigation are reused unchanged after handoff.
     GoRoute(
       path: AppRoutes.splash,
-      // The native launch screen already provides the handoff animation.
-      // Avoid fading this route from transparent, which can reveal a white
-      // platform frame before Flutter paints the splash canvas.
       pageBuilder: (context, state) =>
           NoTransitionPage(key: state.pageKey, child: const SplashScreen()),
     ),

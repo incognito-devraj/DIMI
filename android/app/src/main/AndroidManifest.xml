@@ -130,6 +130,10 @@
             android:name=".DimiRetryReceiver"
             android:exported="false"
             android:directBootAware="true"/>
+        <receiver
+            android:name=".DimiNotificationActionReceiver"
+            android:exported="false"
+            android:directBootAware="true"/>
 
         <!-- Restores DIMI native AlarmManager entries after reboot/update.
              It does not start Flutter or a background service. -->

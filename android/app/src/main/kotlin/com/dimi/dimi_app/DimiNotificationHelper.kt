@@ -3,6 +3,7 @@ package com.dimi.dimi_app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.widget.RemoteViews
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -165,8 +166,30 @@ object DimiNotificationHelper {
         // The SELECT_NOTIFICATION action and "payload" extra make the
         // flutter_local_notifications response handler work normally.
         fun makeIntent(actionId: String? = null, requestCode: Int = notifId): PendingIntent {
-            val target = if (isDirectBoot) DimiDirectBootActivity::class.java
-                else DimiReminderActivity::class.java
+            if (actionId == "dimi_snooze") {
+                val snoozeIntent = Intent(context, DimiNotificationActionReceiver::class.java).apply {
+                    action = DimiNotificationActionReceiver.ACTION_SNOOZE
+                    data = Uri.parse("dimi-notification://${context.packageName}/$notifId/snooze")
+                    putExtra("notificationId", notifId)
+                    putExtra("payload", payload)
+                    putExtra("title", title)
+                    putExtra("body", body)
+                    putExtra("type", type)
+                }
+                return PendingIntent.getBroadcast(
+                    context,
+                    requestCode,
+                    snoozeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+            val target = when {
+                actionId == "dimi_mark_done" && isDirectBoot -> DimiDirectBootActivity::class.java
+                actionId == "dimi_mark_done" -> MainActivity::class.java
+                actionId == "dimi_open" -> MainActivity::class.java
+                isDirectBoot -> DimiDirectBootActivity::class.java
+                else -> DimiReminderActivity::class.java
+            }
             val i = Intent(context, target).apply {
                 action = "SELECT_NOTIFICATION"
                 // PendingIntent identity ignores extras. A URI keeps each
@@ -192,9 +215,23 @@ object DimiNotificationHelper {
         }
 
         val fullScreenPi = makeIntent()
-        val contentPi    = makeIntent(requestCode = notifId + 1)
+        val isSnoozed = try {
+            org.json.JSONObject(payload).optBoolean("snoozed", false)
+        } catch (_: Exception) {
+            false
+        }
+        val contentPi = makeIntent(
+            actionId = if (isSnoozed) "dimi_open" else null,
+            requestCode = notifId + 1,
+        )
         val markDonePi   = makeIntent("dimi_mark_done", notifId + 2)
         val snoozePi     = makeIntent("dimi_snooze", notifId + 3)
+        val actionsView = RemoteViews(context.packageName, R.layout.dimi_notification_actions).apply {
+            setTextViewText(R.id.dimi_notification_title, title)
+            setTextViewText(R.id.dimi_notification_body, body)
+            setOnClickPendingIntent(R.id.dimi_notification_mark_done, markDonePi)
+            setOnClickPendingIntent(R.id.dimi_notification_snooze, snoozePi)
+        }
 
         // Always use the phone's default ringtone — users can override per-reminder
         // from within DIMI Settings, but the system default is the baseline.
@@ -204,22 +241,27 @@ object DimiNotificationHelper {
             .setContentText(body)
             .setColor(accentColor)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setCategory(
+                if (screenIsOffOrLocked) NotificationCompat.CATEGORY_ALARM
+                else NotificationCompat.CATEGORY_REMINDER,
+            )
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setAutoCancel(false)           // user must interact, not swipe away
-            .setOngoing(true)               // prevent dismissal by swipe
+            .setAutoCancel(!screenIsOffOrLocked)
+            .setOngoing(screenIsOffOrLocked)
             .setSilent(false)
             .setVibrate(longArrayOf(0, 400, 200, 400))
-            // Full-screen intent — fires immediately when screen is off / locked
-            // highPriority=true tells the OS this must interrupt immediately
-            .setFullScreenIntent(fullScreenPi, true)
             // Content intent — fires when user taps the shade banner
             .setContentIntent(contentPi)
-            .addAction(NotificationCompat.Action.Builder(
-                0, "Mark Done", markDonePi).build())
-            .addAction(NotificationCompat.Action.Builder(
-                0, "Snooze 5 min", snoozePi).build())
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(actionsView)
+            .setCustomBigContentView(actionsView)
+            .setCustomHeadsUpContentView(actionsView)
             .setShowWhen(true)
+
+        // Full-screen delivery is reserved for alarms that arrive while the
+        // display is off or the keyguard is showing. Screen-on alerts remain
+        // ordinary heads-up notifications, which Android dismisses naturally.
+        if (screenIsOffOrLocked) builder.setFullScreenIntent(fullScreenPi, true)
 
         // Notification channels are unavailable before Android O. Keep the
         // full-screen alarm silent there too; the Activity plays the ringtone.
