@@ -1,3 +1,15 @@
+DIMI 2.2.2 - More reliable notification actions
+
+WHAT'S NEW
+Fixed the Mark Done action on reminder notifications so it saves the change and opens the relevant part of DIMI. Notification actions now work more reliably when DIMI is opened from a notification, including after a snooze.
+
+UPDATING DIMI
+Install DIMI 2.2.2 from the website or open Settings > Check for Updates. Android will ask you to confirm installation.
+
+Thanks for using DIMI!
+
+---
+
 DIMI 2.2.1 - Better video playback and sync recovery
 
 WHAT'S NEW
